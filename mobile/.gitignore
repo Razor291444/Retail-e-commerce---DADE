@@ -7,7 +7,6 @@ node_modules/
 .expo/
 dist/
 web-build/
-expo-env.d.ts
 
 # Native
 .kotlin/
@@ -39,4 +38,14 @@ yarn-error.*
 
 # generated native folders
 /ios
-/android
+# Keep the Android Gradle wrapper committed so EAS prebuild/build archives
+# never miss gradlew or gradle-wrapper.jar.
+android/*
+!android/gradlew
+!android/gradlew.bat
+!android/gradle/
+android/gradle/*
+!android/gradle/wrapper/
+android/gradle/wrapper/*
+!android/gradle/wrapper/gradle-wrapper.jar
+!android/gradle/wrapper/gradle-wrapper.properties
