@@ -6,6 +6,14 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#12151C"
+    },
+    "plugins": [
+      "expo-splash-screen"
+    ],
     "ios": {
       "supportsTablet": true
     },
@@ -16,10 +24,17 @@
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.alexnguemninsteam.mobile"
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "f8d76954-e186-4b40-886a-dc8f0c9075d9"
+      }
+    },
+    "owner": "alexnguemnins-team"
   }
 }
