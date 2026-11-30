@@ -34,6 +34,28 @@ Invoke-RestMethod http://localhost:8082/health
 docker compose ps
 ```
 
+## Datalake RustFS
+
+RustFS et le worker `data-lake` sont lancés dans Docker Compose. Les fichiers
+de données persistants de RustFS sont stockés sous `Storage/datalake` sur
+l'hôte, monté dans le conteneur sur `/data`. Arrêtez RustFS Launcher avant de
+lancer Compose s'il utilise déjà les ports `9000` ou `9001`.
+
+L'API S3 est joignable depuis les conteneurs via `http://rustfs:9000` et la
+console depuis l'hôte via `http://localhost:9001`. Le bucket
+`remarket-lake` est créé automatiquement. Les clés d'accès sont configurées
+par `RUSTFS_ACCESS_KEY` et `RUSTFS_SECRET_KEY` dans `.env`.
+
+Le worker copie les snapshots des tables PostgreSQL et du catalogue MongoDB en Parquet dans les zones
+`raw/staging/curated/consumption`, et capte les créations de commandes par
+micro-batch via l'outbox transactionnelle. Le registre et l'historique
+d'ingestion sont disponibles dans `lake_catalog.datasets` et
+`lake_catalog.ingestion_runs` de PostgreSQL.
+
+Voir le guide [Datalake RustFS](docs/architecture/data-lake.md) pour le schéma
+d'architecture, le catalogue des datasets, les paramètres, les limites et les
+étapes de vérification.
+
 ## Catalogue Open Food Facts
 
 Le catalogue est exclusivement stocké dans MongoDB. PostgreSQL conserve
