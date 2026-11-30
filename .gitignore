@@ -49,3 +49,7 @@ replay_pid*
 Thumbs.db
 
 *__pycache__/
+
+# RustFS local object data
+Storage/datalake/**
+!Storage/datalake/.gitkeep

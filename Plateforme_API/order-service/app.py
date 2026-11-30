@@ -1,3 +1,4 @@
+import json
 import os
 import psycopg
 import httpx
@@ -12,6 +13,7 @@ class Item(BaseModel):
     product_id: int
     quantity: int = Field(gt=0)
     unit_price_cents: int = Field(ge=0)
+    product_name: str | None = None
 class OrderRequest(BaseModel):
     customer_id: int
     items: list[Item] = Field(min_length=1)
@@ -37,8 +39,23 @@ async def create_order(body: OrderRequest):
                                     VALUES (%s,'PENDING',%s) RETURNING id,customer_id,status,total_cents,created_at""",
                                  (body.customer_id, total)).fetchone()
             for item in body.items:
-                conn.execute("INSERT INTO orders.order_items(order_id,product_id,quantity,unit_price_cents) VALUES (%s,%s,%s,%s)",
-                             (order[0], item.product_id, item.quantity, item.unit_price_cents))
+                conn.execute("""INSERT INTO orders.order_items
+                                (order_id,order_created_at,product_id,product_name,quantity,unit_price_cents)
+                                VALUES (%s,%s,%s,%s,%s,%s)""",
+                             (order[0], order[4], item.product_id, item.product_name or f"Product {item.product_id}",
+                              item.quantity, item.unit_price_cents))
+            event = {
+                "order_id": order[0],
+                "customer_id": order[1],
+                "status": order[2],
+                "total_cents": order[3],
+                "created_at": order[4].isoformat(),
+                "items": [item.model_dump() for item in body.items],
+            }
+            conn.execute(
+                "INSERT INTO orders.lake_outbox(event_type,payload) VALUES (%s,%s::jsonb)",
+                ("order.created", json.dumps(event)),
+            )
             conn.commit()
         async with httpx.AsyncClient(timeout=10) as client:
             payment = await client.post(f"{PAYMENT_URL}/api/payments", json={"order_id": order[0], "amount_cents": total})
