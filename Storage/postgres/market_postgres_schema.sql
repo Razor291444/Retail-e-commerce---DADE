@@ -144,6 +144,18 @@ CREATE INDEX IF NOT EXISTS idx_order_items_product_id  ON orders.order_items (pr
 CREATE INDEX IF NOT EXISTS idx_order_items_order       ON orders.order_items (order_id, order_created_at);
 CREATE INDEX IF NOT EXISTS idx_orders_outbox_pending   ON orders.outbox (created_at) WHERE published_at IS NULL;
 
+-- Transactional feed consumed by the analytics lake. Written atomically with order creation.
+CREATE TABLE IF NOT EXISTS orders.lake_outbox (
+    event_key   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    event_id    UUID        NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+    event_type  TEXT        NOT NULL,
+    payload     JSONB       NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    processed_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_lake_outbox_unprocessed
+    ON orders.lake_outbox (event_key) WHERE processed_at IS NULL;
+
 COMMENT ON COLUMN orders.customers.auth_user_id   IS 'Lien logique vers auth.users.id (non contraint)';
 COMMENT ON COLUMN orders.order_items.product_id   IS 'Lien logique vers MongoDB catalog.product_id (non contraint)';
 COMMENT ON COLUMN orders.order_items.product_name IS 'Instantané du nom du produit à la date de commande';
@@ -366,9 +378,9 @@ BEGIN
 END
 $$;
 -- Personne n'accède à la base par défaut ; chaque service se connecte explicitement.
-REVOKE ALL ON DATABASE "dbMarketplace" FROM PUBLIC;
+REVOKE ALL ON DATABASE "remarket" FROM PUBLIC;
 
-GRANT CONNECT ON DATABASE "dbMarketplace"
+GRANT CONNECT ON DATABASE "remarket"
 TO orders_svc, payments_svc, inventory_svc, auth_svc;
 
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
