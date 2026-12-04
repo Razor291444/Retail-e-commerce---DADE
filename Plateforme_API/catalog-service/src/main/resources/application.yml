@@ -1,0 +1,22 @@
+spring:
+  application:
+    name: catalog-service
+  # Selon la version de Spring Boot, la propriété Mongo a changé de nom :
+  # on met les deux, celle qui ne sert pas est ignorée.
+  mongodb:
+    uri: ${MONGO_URL:mongodb://localhost:27017/remarket}
+  data:
+    mongodb:
+      uri: ${MONGO_URL:mongodb://localhost:27017/remarket}
+  graphql:
+    http:
+      path: /v1/graphql   # API versionnée, comme exigé
+
+server:
+  port: 8000              # docker-compose expose 8082 -> 8000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
