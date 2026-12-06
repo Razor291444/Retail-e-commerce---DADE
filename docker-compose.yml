@@ -14,6 +14,42 @@ services:
       timeout: 3s
       retries: 20
       start_period: 10s
+  java-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: dbMarketplace
+      POSTGRES_USER: ${JAVA_POSTGRES_USER:-marketplace_admin}
+      POSTGRES_PASSWORD: ${JAVA_POSTGRES_PASSWORD:-change-me-local}
+    volumes:
+      - java-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d dbMarketplace"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+  java-postgres-init:
+    image: postgres:16-alpine
+    environment:
+      PGPASSWORD: ${JAVA_POSTGRES_PASSWORD:-change-me-local}
+      POSTGRES_USER: ${JAVA_POSTGRES_USER:-marketplace_admin}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:-change-me-auth}
+      PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:-change-me-payments}
+    volumes:
+      - ./Storage/postgres/java_services_init.sql:/schema.sql:ro
+    depends_on:
+      java-postgres:
+        condition: service_healthy
+    command:
+      - sh
+      - -c
+      - >-
+        psql -X -v ON_ERROR_STOP=1
+        -v auth_pw="$$AUTH_DB_PASSWORD"
+        -v payments_pw="$$PAYMENTS_DB_PASSWORD"
+        -h java-postgres -U "$${POSTGRES_USER:-marketplace_admin}"
+        -d dbMarketplace -f /schema.sql
+    restart: "no"
   postgres-schema:
     image: postgres:16-alpine
     environment:
@@ -41,6 +77,27 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     ports: ["5672:5672", "15672:15672"]
+  kafka:
+    image: apache/kafka:3.9.0
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_NUM_PARTITIONS: 1
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
   rustfs:
     image: rustfs/rustfs:latest
     command: ["/data"]
@@ -90,6 +147,48 @@ services:
       postgres-schema:
         condition: service_completed_successfully
     labels: ["traefik.enable=true", "traefik.http.routers.auth.rule=PathPrefix(`/api/auth`)", "traefik.http.services.auth.loadbalancer.server.port=8000"]
+  java-auth-service:
+    build: ./services/auth-service
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      SERVER_PORT: 8005
+      SPRING_DATASOURCE_URL: jdbc:postgresql://java-postgres:5432/dbMarketplace
+      SPRING_DATASOURCE_USERNAME: ${AUTH_DB_USER:-auth_svc}
+      SPRING_DATASOURCE_PASSWORD: ${AUTH_DB_PASSWORD:-change-me-auth}
+      JWT_PRIVATE_KEY_PATH: ${JWT_PRIVATE_KEY_PATH:-}
+      JWT_PUBLIC_KEY_PATH: ${JWT_PUBLIC_KEY_PATH:-}
+      JWT_KEY_ID: ${JWT_KEY_ID:-remarket-auth-key}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      AUTH_EVENTS_TOPIC: ${AUTH_EVENTS_TOPIC:-auth-events}
+      OTP_DELIVERY_URL: ${OTP_DELIVERY_URL:-}
+      OTP_DELIVERY_BEARER_TOKEN: ${OTP_DELIVERY_BEARER_TOKEN:-}
+      AUTH_SEED_TEST_USERS: ${AUTH_SEED_TEST_USERS:-false}
+      AUTH_SEED_SERVICE_EMAIL: ${AUTH_SEED_SERVICE_EMAIL:-}
+      AUTH_SEED_SERVICE_PASSWORD: ${AUTH_SEED_SERVICE_PASSWORD:-}
+      AUTH_SEED_ADMIN_EMAIL: ${AUTH_SEED_ADMIN_EMAIL:-}
+      AUTH_SEED_ADMIN_PASSWORD: ${AUTH_SEED_ADMIN_PASSWORD:-}
+    volumes:
+      - ${JWT_KEY_DIRECTORY:-./secrets/jwt}:/run/secrets/jwt:ro
+    depends_on:
+      java-postgres-init:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8005/actuator/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.java-auth.rule=PathPrefix(`/v1/auth`)"
+      - "traefik.http.routers.java-auth.entrypoints=web"
+      - "traefik.http.routers.java-auth.service=java-auth"
+      - "traefik.http.routers.java-jwks.rule=Path(`/.well-known/jwks.json`)"
+      - "traefik.http.routers.java-jwks.entrypoints=web"
+      - "traefik.http.routers.java-jwks.service=java-auth"
+      - "traefik.http.services.java-auth.loadbalancer.server.port=8005"
   catalog-service:
     build: ./Plateforme_API/catalog-service
     environment:
@@ -129,16 +228,45 @@ services:
       postgres-schema:
         condition: service_completed_successfully
     labels: ["traefik.enable=true", "traefik.http.routers.payment.rule=PathPrefix(`/api/payments`)", "traefik.http.services.payment.loadbalancer.server.port=8000"]
+  java-payment-service:
+    build: ./services/payment-service
+    environment:
+      SERVER_PORT: 8006
+      SPRING_DATASOURCE_URL: jdbc:postgresql://java-postgres:5432/dbMarketplace
+      SPRING_DATASOURCE_USERNAME: ${PAYMENTS_DB_USER:-payments_svc}
+      SPRING_DATASOURCE_PASSWORD: ${PAYMENTS_DB_PASSWORD:-change-me-payments}
+      AUTH_JWKS_URI: http://java-auth-service:8005/.well-known/jwks.json
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
+      PAYMENTS_EVENTS_TOPIC: ${PAYMENTS_EVENTS_TOPIC:-payments-events}
+    depends_on:
+      java-postgres-init:
+        condition: service_completed_successfully
+      kafka:
+        condition: service_healthy
+      java-auth-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8006/actuator/health/readiness"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.java-payment.rule=PathPrefix(`/v1/payments`)"
+      - "traefik.http.routers.java-payment.entrypoints=web"
+      - "traefik.http.services.java-payment.loadbalancer.server.port=8006"
   traefik:
     image: traefik:v3.2
     command: --api.insecure=true --providers.docker=true --providers.docker.exposedbydefault=false --entrypoints.web.address=:80
     ports: ["80:80", "8088:8080"]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
-    depends_on: [auth-service, catalog-service, inventory-service, order-service, payment-service]
+    depends_on: [auth-service, java-auth-service, catalog-service, inventory-service, order-service, payment-service, java-payment-service]
   frontend:
     build: ./Frontend_web
     ports: ["3000:80"]
     depends_on: [traefik]
 volumes:
   postgres-data:
+  java-postgres-data:
   mongo-data:
