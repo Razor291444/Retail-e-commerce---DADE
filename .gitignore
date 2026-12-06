@@ -28,6 +28,9 @@ replay_pid*
 .env
 .env.*
 !.env.example
+secrets/
+**/*.pem
+**/*.key
 
 # Java / Maven
 **/target/

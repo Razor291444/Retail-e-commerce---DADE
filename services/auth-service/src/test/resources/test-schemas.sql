@@ -1,0 +1,10 @@
+CREATE ROLE auth_svc LOGIN PASSWORD 'test-auth-password';
+CREATE ROLE payments_svc LOGIN PASSWORD 'test-payments-password';
+CREATE SCHEMA auth AUTHORIZATION auth_svc;
+CREATE SCHEMA payments AUTHORIZATION payments_svc;
+CREATE SCHEMA orders;
+CREATE SCHEMA inventory;
+GRANT USAGE, CREATE ON SCHEMA auth TO auth_svc;
+GRANT USAGE, CREATE ON SCHEMA payments TO payments_svc;
+ALTER ROLE auth_svc SET search_path = auth;
+ALTER ROLE payments_svc SET search_path = payments;
