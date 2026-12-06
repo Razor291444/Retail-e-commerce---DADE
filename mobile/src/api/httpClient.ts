@@ -1,18 +1,18 @@
-import * as SecureStore from "expo-secure-store";
 import { environment } from "../config/environment";
 import { createUuidV4 } from "../utils/format";
+import { deleteStoredValue, getStoredValue, setStoredValue } from "../utils/storage";
 import type { ApiErrorShape } from "../types/models";
 
 let refreshPromise: Promise<string | null> | null = null;
 
 export async function getAccessToken(): Promise<string | null> {
-  return SecureStore.getItemAsync("remarket.access_token");
+  return getStoredValue("remarket.access_token");
 }
 
 async function refreshAccessToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
-    const refreshToken = await SecureStore.getItemAsync("remarket.refresh_token");
+    const refreshToken = await getStoredValue("remarket.refresh_token");
     if (!refreshToken) return null;
     try {
       const response = await fetch(`${environment.gatewayUrl}${environment.restBasePath}/auth/refresh`, {
@@ -23,8 +23,8 @@ async function refreshAccessToken(): Promise<string | null> {
       });
       if (!response.ok) return null;
       const data = await response.json() as { access_token: string; refresh_token?: string };
-      await SecureStore.setItemAsync("remarket.access_token", data.access_token);
-      if (data.refresh_token) await SecureStore.setItemAsync("remarket.refresh_token", data.refresh_token);
+      await setStoredValue("remarket.access_token", data.access_token);
+      if (data.refresh_token) await setStoredValue("remarket.refresh_token", data.refresh_token);
       return data.access_token;
     } catch {
       return null;
@@ -57,8 +57,8 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}, idempo
   if (response.status === 401) {
     const refreshed = await refreshAccessToken();
     if (!refreshed) {
-      await SecureStore.deleteItemAsync("remarket.access_token");
-      await SecureStore.deleteItemAsync("remarket.refresh_token");
+      await deleteStoredValue("remarket.access_token");
+      await deleteStoredValue("remarket.refresh_token");
       throw { status: 401, message: "Session expirée ou code invalide" } satisfies ApiErrorShape;
     }
     headers.set("Authorization", `Bearer ${refreshed}`);
