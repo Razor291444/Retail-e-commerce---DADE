@@ -11,6 +11,8 @@ spring:
   graphql:
     http:
       path: /v1/graphql   # API versionnée, comme exigé
+    graphiql:
+      enabled: true
 
 server:
   port: 8000              # docker-compose expose 8082 -> 8000
