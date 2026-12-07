@@ -199,7 +199,9 @@ services:
     depends_on: [mongodb]
     labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/v1/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
   inventory-service:
-    build: ./Plateforme_API/inventory-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: inventory-service/Dockerfile
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
     ports: ["8083:8000"]
     depends_on:
@@ -207,7 +209,9 @@ services:
         condition: service_completed_successfully
     labels: ["traefik.enable=true", "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)", "traefik.http.services.inventory.loadbalancer.server.port=8000"]
   order-service:
-    build: ./Plateforme_API/order-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: order-service/Dockerfile
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, INVENTORY_URL=http://inventory-service:8000, PAYMENT_URL=http://payment-service:8000]
     ports: ["8084:8000"]
     depends_on:
@@ -221,7 +225,9 @@ services:
         condition: service_healthy
     labels: ["traefik.enable=true", "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)", "traefik.http.services.orders.loadbalancer.server.port=8000"]
   payment-service:
-    build: ./Plateforme_API/payment-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: payment-service/Dockerfile
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
     ports: ["8085:8000"]
     depends_on:
