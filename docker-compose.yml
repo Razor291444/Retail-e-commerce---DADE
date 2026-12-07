@@ -67,9 +67,9 @@ services:
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
-      MONGO_DB: ${MONGO_DB:-remarket}
-      CATALOG_MONGO_USER: ${CATALOG_MONGO_USER:-catalog_svc}
-      CATALOG_MONGO_PASSWORD: ${CATALOG_MONGO_PASSWORD:-catalog_dev_password}
+      MONGO_DB: ${MONGO_DB}
+      CATALOG_MONGO_USER: ${CATALOG_MONGO_USER}
+      CATALOG_MONGO_PASSWORD: ${CATALOG_MONGO_PASSWORD}
     ports: ["27017:27017"]
     volumes:
       - mongo-data:/data/db
@@ -267,6 +267,6 @@ services:
     ports: ["3000:80"]
     depends_on: [traefik]
 volumes:
-  postgres-data: {}
-  java-postgres-data: {}
-  mongo-data: {}
+  postgres-data:
+  java-postgres-data:
+  mongo-data:
