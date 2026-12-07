@@ -197,7 +197,7 @@ services:
       MONGO_COLLECTION: catalog
     ports: ["8082:8000"]
     depends_on: [mongodb]
-    labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
+    labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/v1/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
   inventory-service:
     build: ./Plateforme_API/inventory-service
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
@@ -257,7 +257,7 @@ services:
       - "traefik.http.routers.java-payment.entrypoints=web"
       - "traefik.http.services.java-payment.loadbalancer.server.port=8006"
   traefik:
-    image: traefik:v3.2
+    image: traefik:v3.6
     command: --api.insecure=true --providers.docker=true --providers.docker.exposedbydefault=false --entrypoints.web.address=:80
     ports: ["80:80", "8088:8080"]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
