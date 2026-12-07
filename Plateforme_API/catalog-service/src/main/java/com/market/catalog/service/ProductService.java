@@ -15,6 +15,9 @@ import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
+import com.market.catalog.dto.UpdateProductInput;
+import com.market.catalog.exception.CatalogException;
+import com.market.catalog.exception.ErrorCode;
 
 @Service
 public class ProductService {
@@ -93,5 +96,80 @@ public class ProductService {
 
         // Étape 6 : publier l'événement product_created dans Kafka
         return mapper.toDto(saved);
+    }
+
+        // ---------- Modification ----------
+
+    public ProductDto update(int productId, UpdateProductInput input) {
+        ProductEntity product = getOrThrow(productId);
+
+        // Seuls les champs envoyés sont modifiés, et chacun est validé
+        if (input.name() != null) {
+            validator.requireName(input.name());
+            product.setName(input.name().trim());
+        }
+        if (input.brand() != null) {
+            product.setBrand(input.brand());
+        }
+        if (input.category() != null) {
+            validator.requireCategory(input.category());
+            product.setCategory(input.category());
+        }
+        if (input.subcategory() != null) {
+            product.setSubcategory(input.subcategory());
+        }
+        boolean priceChanged = false;
+        if (input.priceCents() != null) {
+            validator.requirePrice(input.priceCents());
+            priceChanged = !input.priceCents().equals(product.getPriceCents());
+            product.setPriceCents(input.priceCents());
+        }
+        if (input.imageUrl() != null) {
+            product.setImageUrl(input.imageUrl());
+        }
+        if (input.attributes() != null) {
+            product.setAttributes(input.attributes());
+        }
+        product.setUpdatedAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+
+        ProductEntity saved = repository.save(product);
+        // Étape 6 : publier product_updated, et product_price_updated si priceChanged
+        return mapper.toDto(saved);
+    }
+
+    // ---------- Archivage ----------
+
+    /** Un produit archivé n'est plus vendu mais reste lisible (anciennes commandes). */
+    public ProductDto archive(int productId) {
+        ProductEntity product = getOrThrow(productId);
+        product.setStatus(ProductMapper.toDbStatus(ProductStatus.INACTIVE));
+        product.setUpdatedAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+        ProductEntity saved = repository.save(product);
+        // Étape 6 : publier product_updated
+        return mapper.toDto(saved);
+    }
+
+    // ---------- Suppression ----------
+
+    /**
+     * Suppression définitive. Garde-fou : il faut d'abord archiver le produit.
+     * Étape 6 : refuser aussi un produit déjà commandé (écoute de order_created).
+     */
+    public boolean delete(int productId) {
+        ProductEntity product = getOrThrow(productId);
+        if (ProductMapper.toStatus(product.getStatus()) == ProductStatus.ACTIVE) {
+            throw new CatalogException(ErrorCode.CONFLICT,
+                    "Archivez le produit " + productId + " avant de le supprimer");
+        }
+        repository.delete(product);
+        return true;
+    }
+
+    // ---------- Outil commun ----------
+
+    private ProductEntity getOrThrow(int productId) {
+        return repository.findByProductId(productId)
+                .orElseThrow(() -> new CatalogException(ErrorCode.NOT_FOUND,
+                        "Produit " + productId + " introuvable"));
     }
 }

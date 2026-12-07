@@ -9,6 +9,7 @@ import org.springframework.graphql.data.method.annotation.QueryMapping;
 import org.springframework.stereotype.Controller;
 import com.market.catalog.dto.CreateProductInput;
 import org.springframework.graphql.data.method.annotation.MutationMapping;
+import com.market.catalog.dto.UpdateProductInput;
 
 /** Pas de logique ici : on reçoit, on délègue au service, on renvoie. */
 @Controller
@@ -38,5 +39,20 @@ public class ProductGraphQlController {
     @MutationMapping
     public ProductDto createProduct(@Argument CreateProductInput input) {
         return service.create(input);
+    }
+
+        @MutationMapping
+    public ProductDto updateProduct(@Argument int productId, @Argument UpdateProductInput input) {
+        return service.update(productId, input);
+    }
+
+    @MutationMapping
+    public ProductDto archiveProduct(@Argument int productId) {
+        return service.archive(productId);
+    }
+
+    @MutationMapping
+    public boolean deleteProduct(@Argument int productId) {
+        return service.delete(productId);
     }
 }
