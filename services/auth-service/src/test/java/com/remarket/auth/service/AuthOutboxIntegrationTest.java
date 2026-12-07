@@ -7,20 +7,29 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.remarket.auth.AuthApplication;
 import com.remarket.auth.api.ApiException;
 import com.remarket.auth.api.TooManyOtpAttemptsException;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.networknt.schema.JsonSchema;
+import com.networknt.schema.JsonSchemaFactory;
+import com.networknt.schema.SpecVersion;
+import com.networknt.schema.ValidationMessage;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
@@ -78,6 +87,9 @@ class AuthOutboxIntegrationTest {
     private AuthService authService;
 
     @Autowired
+    private ObjectMapper objectMapper;
+
+    @Autowired
     private OutboxPublisher publisher;
 
     @MockBean
@@ -94,7 +106,7 @@ class AuthOutboxIntegrationTest {
     }
 
     @Test
-    void persistsLoginAuditAndPublishesOnlySanitizedEvents() {
+    void persistsLoginAuditAndPublishesOnlySanitizedEvents() throws Exception {
         UUID userId = UUID.randomUUID();
         String email = "service@example.test";
         String password = "never-log-this-password";
@@ -135,6 +147,7 @@ class AuthOutboxIntegrationTest {
                 consumer.poll(Duration.ofMillis(250)).forEach(record -> values.add(record.value()));
             }
             assertEquals(2, values.size());
+            assertEventsConform(values);
             assertTrue(values.stream().anyMatch(value -> value.contains("user_authenticated")));
             assertTrue(values.stream().anyMatch(value -> value.contains("authentication_failed")));
             assertTrue(values.stream().noneMatch(value -> value.contains(password)));
@@ -147,6 +160,57 @@ class AuthOutboxIntegrationTest {
                 "SELECT has_schema_privilege('auth_svc', 'orders', 'USAGE')", Boolean.class));
         assertFalse(jdbc.queryForObject(
                 "SELECT has_schema_privilege('auth_svc', 'inventory', 'USAGE')", Boolean.class));
+    }
+
+    @Test
+    void publishesEveryAuthenticationEventTypeMatchingTheV1Schema() throws Exception {
+        String email = "events@example.test";
+        String phone = "+33123456789";
+        addUser(email, phone, "customer");
+        String loginCorrelation = UUID.randomUUID().toString();
+        String failureCorrelation = UUID.randomUUID().toString();
+        String otpCorrelation = UUID.randomUUID().toString();
+        String refreshCorrelation = UUID.randomUUID().toString();
+
+        AuthService.LoginResult login = authService.login(
+                email, "login-password", loginCorrelation);
+        authService.login("unknown-events@example.test", "some-password", failureCorrelation);
+        authService.requestOtp(phone, otpCorrelation);
+        authService.refresh(login.tokens().refresh_token(), refreshCorrelation);
+
+        Set<String> correlations = Set.of(
+                loginCorrelation, failureCorrelation, otpCorrelation, refreshCorrelation);
+        try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(consumerProperties())) {
+            consumer.subscribe(List.of(TOPIC));
+            consumer.poll(Duration.ofSeconds(1));
+            publisher.publishPending();
+            List<String> values = new ArrayList<>();
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            while (values.size() < correlations.size() && System.nanoTime() < deadline) {
+                consumer.poll(Duration.ofMillis(250)).forEach(record -> {
+                    try {
+                        JsonNode event = objectMapper.readTree(record.value());
+                        if (correlations.contains(event.path("correlation_id").asText())) {
+                            values.add(record.value());
+                        }
+                    } catch (Exception exception) {
+                        throw new IllegalStateException("Unable to read authentication event", exception);
+                    }
+                });
+            }
+            assertEquals(4, values.size());
+            assertEventsConform(values);
+            Set<String> eventTypes = new java.util.HashSet<>();
+            for (String value : values) {
+                eventTypes.add(objectMapper.readTree(value).path("event_type").asText());
+            }
+            assertEquals(Set.of(
+                    "user_authenticated",
+                    "authentication_failed",
+                    "otp_requested",
+                    "token_refreshed"), eventTypes);
+        }
+        assertEquals(4, jdbc.queryForObject("SELECT count(*) FROM auth.outbox", Integer.class));
     }
 
     @Test
@@ -241,5 +305,18 @@ class AuthOutboxIntegrationTest {
         properties.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         properties.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         return properties;
+    }
+
+    private void assertEventsConform(List<String> values) throws Exception {
+        JsonSchema schema;
+        try (var input = Files.newInputStream(
+                Path.of("..", "..", "contracts", "events", "auth-events.schema.json"))) {
+            schema = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012).getSchema(input);
+        }
+        for (String value : values) {
+            JsonNode event = objectMapper.readTree(value);
+            Set<ValidationMessage> errors = schema.validate(event);
+            assertTrue(errors.isEmpty(), errors.toString());
+        }
     }
 }

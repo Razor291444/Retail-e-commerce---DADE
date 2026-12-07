@@ -1,0 +1,15 @@
+type Query {
+  products(search: String = null, limit: Int = 20): [Product!]!
+  product(productId: Int!): Product
+}
+
+type Product {
+  productId: Int
+  barcode: String!
+  name: String!
+  brand: String
+  category: String
+  imageUrl: String
+  price: Float!
+  quantity: Int!
+}

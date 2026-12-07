@@ -1,0 +1,175 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remarket.example/contracts/events/auth-events.schema.json",
+  "title": "ReMarket authentication event v1",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_type",
+    "event_version",
+    "occurred_at",
+    "correlation_id",
+    "payload"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "user_authenticated",
+        "authentication_failed",
+        "otp_requested",
+        "token_refreshed"
+      ]
+    },
+    "event_version": {
+      "const": "v1"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "correlation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "properties": {
+            "event_type": {
+              "const": "user_authenticated"
+            },
+            "payload": {
+              "$ref": "#/$defs/userAuthenticatedPayload"
+            }
+          }
+        },
+        {
+          "properties": {
+            "event_type": {
+              "const": "authentication_failed"
+            },
+            "payload": {
+              "$ref": "#/$defs/authenticationFailedPayload"
+            }
+          }
+        },
+        {
+          "properties": {
+            "event_type": {
+              "const": "otp_requested"
+            },
+            "payload": {
+              "$ref": "#/$defs/otpRequestedPayload"
+            }
+          }
+        },
+        {
+          "properties": {
+            "event_type": {
+              "const": "token_refreshed"
+            },
+            "payload": {
+              "$ref": "#/$defs/tokenRefreshedPayload"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "userAuthenticatedPayload": {
+      "type": "object",
+      "required": ["user_sub"],
+      "properties": {
+        "user_sub": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false,
+      "not": {
+        "anyOf": [
+          {"required": ["password"]},
+          {"required": ["password_hash"]},
+          {"required": ["otp_code"]},
+          {"required": ["refresh_token"]},
+          {"required": ["private_key"]}
+        ]
+      }
+    },
+    "authenticationFailedPayload": {
+      "type": "object",
+      "required": ["status_code"],
+      "properties": {
+        "user_sub": {
+          "type": ["string", "null"],
+          "format": "uuid"
+        },
+        "status_code": {
+          "type": "integer",
+          "enum": [401, 429]
+        }
+      },
+      "additionalProperties": false,
+      "not": {
+        "anyOf": [
+          {"required": ["password"]},
+          {"required": ["password_hash"]},
+          {"required": ["otp_code"]},
+          {"required": ["refresh_token"]},
+          {"required": ["private_key"]}
+        ]
+      }
+    },
+    "otpRequestedPayload": {
+      "type": "object",
+      "required": ["requested"],
+      "properties": {
+        "requested": {
+          "const": true
+        }
+      },
+      "additionalProperties": false,
+      "not": {
+        "anyOf": [
+          {"required": ["password"]},
+          {"required": ["password_hash"]},
+          {"required": ["otp_code"]},
+          {"required": ["refresh_token"]},
+          {"required": ["private_key"]}
+        ]
+      }
+    },
+    "tokenRefreshedPayload": {
+      "type": "object",
+      "required": ["user_sub"],
+      "properties": {
+        "user_sub": {
+          "type": "string",
+          "format": "uuid"
+        }
+      },
+      "additionalProperties": false,
+      "not": {
+        "anyOf": [
+          {"required": ["password"]},
+          {"required": ["password_hash"]},
+          {"required": ["otp_code"]},
+          {"required": ["refresh_token"]},
+          {"required": ["private_key"]}
+        ]
+      }
+    }
+  }
+}

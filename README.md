@@ -24,7 +24,7 @@ Applications :
 | Gateway Traefik | http://localhost |
 | Dashboard Traefik | http://localhost:8088 |
 | Auth REST direct | http://localhost:8081 |
-| Catalogue GraphQL direct | http://localhost:8082/graphql |
+| Catalogue GraphQL direct | http://localhost:8082/v1/graphql |
 
 Les services exposent aussi `/health`. Par exemple :
 

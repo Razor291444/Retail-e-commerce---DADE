@@ -47,7 +47,7 @@ class Query:
 
 schema = strawberry.Schema(query=Query)
 app = FastAPI(title="ReMarket Catalog GraphQL")
-app.include_router(GraphQLRouter(schema), prefix="/graphql")
+app.include_router(GraphQLRouter(schema), prefix="/v1/graphql")
 
 @app.get("/health")
 def health():

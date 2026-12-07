@@ -243,7 +243,11 @@ public class AuthService {
                 UUID.randomUUID(), userId, sha256(refreshToken),
                 OffsetDateTime.ofInstant(
                         Instant.now().plus(30, ChronoUnit.DAYS), ZoneOffset.UTC));
-        return new TokenResponse(jwtService.issue(userId, roles), refreshToken, "Bearer");
+        return new TokenResponse(
+                jwtService.issue(userId, roles),
+                refreshToken,
+                "Bearer",
+                accessTokenMinutes * 60);
     }
 
     private String randomToken() {
@@ -274,6 +278,7 @@ public class AuthService {
         Map<String, Object> event = Map.of(
                 "event_id", UUID.randomUUID().toString(),
                 "event_type", type,
+                "event_version", "v1",
                 "occurred_at", Instant.now().toString(),
                 "correlation_id", correlationId,
                 "payload", payload);

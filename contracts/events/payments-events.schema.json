@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://remarket.example/contracts/events/payments-events.schema.json",
+  "title": "ReMarket payment event v1",
+  "type": "object",
+  "required": [
+    "event_id",
+    "event_type",
+    "event_version",
+    "occurred_at",
+    "correlation_id",
+    "payload"
+  ],
+  "properties": {
+    "event_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "event_type": {
+      "type": "string",
+      "enum": ["payment_succeeded", "payment_failed"]
+    },
+    "event_version": {
+      "const": "v1"
+    },
+    "occurred_at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "correlation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "payload": {
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "oneOf": [
+        {
+          "properties": {
+            "event_type": {
+              "const": "payment_succeeded"
+            },
+            "payload": {
+              "$ref": "#/$defs/paymentSucceededPayload"
+            }
+          }
+        },
+        {
+          "properties": {
+            "event_type": {
+              "const": "payment_failed"
+            },
+            "payload": {
+              "$ref": "#/$defs/paymentFailedPayload"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "paymentSucceededPayload": {
+      "type": "object",
+      "required": [
+        "payment_id",
+        "order_id",
+        "amount_cents",
+        "currency",
+        "status"
+      ],
+      "properties": {
+        "payment_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "order_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "amount_cents": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "currency": {
+          "const": "EUR"
+        },
+        "status": {
+          "const": "paid"
+        }
+      },
+      "additionalProperties": false,
+      "propertyNames": {
+        "not": {
+          "enum": ["card_number", "cvv", "iban"]
+        }
+      },
+      "not": {
+        "anyOf": [
+          {"required": ["card_number"]},
+          {"required": ["cvv"]},
+          {"required": ["iban"]}
+        ]
+      }
+    },
+    "paymentFailedPayload": {
+      "type": "object",
+      "required": [
+        "payment_id",
+        "order_id",
+        "amount_cents",
+        "currency",
+        "status",
+        "failure_reason"
+      ],
+      "properties": {
+        "payment_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "order_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "amount_cents": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "currency": {
+          "const": "EUR"
+        },
+        "status": {
+          "const": "failed"
+        },
+        "failure_reason": {
+          "const": "AMOUNT_LIMIT_EXCEEDED_200_EUR"
+        }
+      },
+      "additionalProperties": false,
+      "propertyNames": {
+        "not": {
+          "enum": ["card_number", "cvv", "iban"]
+        }
+      },
+      "not": {
+        "anyOf": [
+          {"required": ["card_number"]},
+          {"required": ["cvv"]},
+          {"required": ["iban"]}
+        ]
+      }
+    }
+  }
+}

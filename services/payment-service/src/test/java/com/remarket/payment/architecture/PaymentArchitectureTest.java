@@ -16,7 +16,10 @@ class PaymentArchitectureTest {
                         "com.remarket.inventory..",
                         "com.remarket.catalog..",
                         "org.springframework.web.client..",
-                        "java.net.http..")
+                        "org.springframework.web.reactive.function.client..",
+                        "java.net.http..",
+                        "org.apache.hc.client5..",
+                        "okhttp3..")
                 .check(classes);
     }
 }

@@ -1,12 +1,17 @@
 package com.remarket.payment.security;
 
+import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.remarket.payment.api.PaymentDtos.ErrorResponse;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -22,7 +27,8 @@ public class SecurityConfiguration {
     @Bean
     SecurityFilterChain securityFilterChain(
             HttpSecurity http,
-            JwtAuthenticationConverter jwtAuthenticationConverter) throws Exception {
+            JwtAuthenticationConverter jwtAuthenticationConverter,
+            ObjectMapper objectMapper) throws Exception {
         return http
                 .csrf(csrf -> csrf.disable())
                 .authorizeHttpRequests(authorize -> authorize
@@ -37,9 +43,29 @@ public class SecurityConfiguration {
                         .requestMatchers(HttpMethod.GET, "/v1/payments/**")
                         .hasAnyRole("ADMIN", "ANALYST", "SERVICE_ACCOUNT")
                         .anyRequest().denyAll())
+                .exceptionHandling(errors -> errors
+                        .authenticationEntryPoint((request, response, exception) ->
+                                writeSecurityError(
+                                        objectMapper, response, HttpStatus.UNAUTHORIZED,
+                                        "UNAUTHORIZED", "Authentication is required"))
+                        .accessDeniedHandler((request, response, exception) ->
+                                writeSecurityError(
+                                        objectMapper, response, HttpStatus.FORBIDDEN,
+                                        "FORBIDDEN", "Access is forbidden")))
                 .oauth2ResourceServer(resource -> resource
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter)))
                 .build();
+    }
+
+    private void writeSecurityError(
+            ObjectMapper objectMapper,
+            jakarta.servlet.http.HttpServletResponse response,
+            HttpStatus status,
+            String code,
+            String message) throws IOException {
+        response.setStatus(status.value());
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        objectMapper.writeValue(response.getOutputStream(), new ErrorResponse(code, message));
     }
 
     @Bean

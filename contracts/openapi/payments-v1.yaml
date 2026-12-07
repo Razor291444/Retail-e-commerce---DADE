@@ -1,0 +1,333 @@
+openapi: 3.0.3
+info:
+  title: ReMarket Payments API
+  version: 1.0.0
+  description: |
+    Versioned payment contract for the Orders saga. The service persists data
+    only in PostgreSQL schema `payments` and makes no business-service calls.
+
+    A payment moves from `pending` to `paid` or `failed`. Amounts up to and
+    including 20,000 cents are accepted; amounts above 20,000 cents are refused.
+    `Idempotency-Key` is unique per request: an identical replay returns the
+    stored result without a second event, while a different payload with the
+    same key returns `409 IDEMPOTENCY_CONFLICT`.
+
+    Events `payment_succeeded` and `payment_failed` are published through the
+    transactional `payments.outbox` to Kafka topic `payments-events`.
+servers:
+  - url: /
+tags:
+  - name: Payments
+paths:
+  /v1/payments:
+    post:
+      tags: [Payments]
+      operationId: createPayment
+      summary: Create an idempotent payment
+      description: |
+        Only `service_account` and `admin` may create payments. A refused
+        payment returns a `PAYMENT_REFUSED` response so Orders can compensate
+        its stock reservation.
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/RequestId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentRequest'
+            example:
+              order_id: 3cb590b1-3117-42c0-a607-f78f7c4c77c2
+              amount_cents: 1599
+              currency: EUR
+      responses:
+        '201':
+          description: Payment created and accepted
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+              example:
+                payment_id: 84e4e0e5-8437-4e88-9a9c-10eeb4549ad2
+                order_id: 3cb590b1-3117-42c0-a607-f78f7c4c77c2
+                amount_cents: 1599
+                currency: EUR
+                status: paid
+                failure_reason: null
+                created_at: '2026-12-07T10:00:00Z'
+                updated_at: '2026-12-07T10:00:00Z'
+        '200':
+          description: Identical idempotent replay; the original result is returned
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/InvalidRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Idempotency key was reused with a different payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                code: IDEMPOTENCY_CONFLICT
+                error: Idempotency-Key was already used with a different payment request
+        '422':
+          description: Payment refused because the amount exceeds 200 EUR
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaymentRefused'
+              example:
+                payment_id: 84e4e0e5-8437-4e88-9a9c-10eeb4549ad2
+                order_id: 3cb590b1-3117-42c0-a607-f78f7c4c77c2
+                status: failed
+                code: PAYMENT_REFUSED
+                failure_reason: AMOUNT_LIMIT_EXCEEDED_200_EUR
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/payments/{paymentId}:
+    get:
+      tags: [Payments]
+      operationId: getPayment
+      summary: Retrieve a payment by ID
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/PaymentId'
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: Payment found
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+  /v1/payments/order/{orderId}:
+    get:
+      tags: [Payments]
+      operationId: getPaymentsByOrder
+      summary: Retrieve payments for an order
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - $ref: '#/components/parameters/XRequestId'
+      responses:
+        '200':
+          description: Payments for the order
+          headers:
+            X-Request-ID:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Payment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        RS256 signed JWT with `sub`, `roles`, `iat` and `exp` claims. Payment
+        creation requires `service_account` or `admin`; reads allow
+        `service_account`, `admin` or `analyst`.
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUIDv4 key uniquely identifying this logical payment request.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: true
+      description: UUIDv4 correlation identifier.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    XRequestId:
+      name: X-Request-ID
+      in: header
+      required: false
+      description: UUIDv4 correlation identifier. If omitted or invalid, the service generates one.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    PaymentId:
+      name: paymentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  headers:
+    RequestId:
+      description: UUIDv4 correlation identifier used for this request.
+      schema:
+        type: string
+        format: uuid
+  responses:
+    InvalidRequest:
+      description: Missing or invalid header or request body
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: Bearer token is missing, expired or invalid
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Forbidden:
+      description: Caller does not have an allowed role
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: Payment or order payment was not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    ServiceUnavailable:
+      description: Payment service or its PostgreSQL storage is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    PaymentRequest:
+      type: object
+      additionalProperties: false
+      required: [order_id, amount_cents, currency]
+      properties:
+        order_id:
+          type: string
+          format: uuid
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+        currency:
+          type: string
+          enum: [EUR]
+    Payment:
+      type: object
+      additionalProperties: false
+      required:
+        - payment_id
+        - order_id
+        - amount_cents
+        - currency
+        - status
+        - failure_reason
+        - created_at
+        - updated_at
+      properties:
+        payment_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        amount_cents:
+          type: integer
+          format: int64
+          minimum: 1
+        currency:
+          type: string
+          enum: [EUR]
+        status:
+          type: string
+          enum: [pending, paid, failed]
+        failure_reason:
+          type: string
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    PaymentRefused:
+      type: object
+      additionalProperties: false
+      required: [payment_id, order_id, status, code, failure_reason]
+      properties:
+        payment_id:
+          type: string
+          format: uuid
+        order_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [failed]
+        code:
+          type: string
+          enum: [PAYMENT_REFUSED]
+        failure_reason:
+          type: string
+          enum: [AMOUNT_LIMIT_EXCEEDED_200_EUR]
+    ErrorResponse:
+      type: object
+      additionalProperties: false
+      required: [code, error]
+      properties:
+        code:
+          type: string
+        error:
+          type: string

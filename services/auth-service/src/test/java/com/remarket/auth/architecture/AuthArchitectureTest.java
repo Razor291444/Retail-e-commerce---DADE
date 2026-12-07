@@ -16,6 +16,15 @@ class AuthArchitectureTest {
                         "com.remarket.inventory..",
                         "com.remarket.catalog..")
                 .check(classes);
+        noClasses().that().haveSimpleNameNotContaining("HttpOtpSender")
+                .should().dependOnClassesThat()
+                .resideInAnyPackage(
+                        "org.springframework.web.client..",
+                        "org.springframework.web.reactive.function.client..",
+                        "java.net.http..",
+                        "org.apache.hc.client5..",
+                        "okhttp3..")
+                .check(classes);
     }
 
 }

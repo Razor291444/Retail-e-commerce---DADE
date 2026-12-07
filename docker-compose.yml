@@ -146,7 +146,6 @@ services:
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.auth.rule=PathPrefix(`/api/auth`)", "traefik.http.services.auth.loadbalancer.server.port=8000"]
   java-auth-service:
     build: ./services/auth-service
     environment:
@@ -189,6 +188,14 @@ services:
       - "traefik.http.routers.java-jwks.entrypoints=web"
       - "traefik.http.routers.java-jwks.service=java-auth"
       - "traefik.http.services.java-auth.loadbalancer.server.port=8005"
+      - "traefik.http.routers.java-auth-throttled.rule=Path(`/v1/auth/login`) || Path(`/v1/auth/otp/request`) || Path(`/v1/auth/otp/verify`)"
+      - "traefik.http.routers.java-auth-throttled.entrypoints=web"
+      - "traefik.http.routers.java-auth-throttled.service=java-auth"
+      - "traefik.http.routers.java-auth-throttled.middlewares=auth-rate-limit"
+      - "traefik.http.routers.java-auth-throttled.priority=100"
+      - "traefik.http.middlewares.auth-rate-limit.ratelimit.average=10"
+      - "traefik.http.middlewares.auth-rate-limit.ratelimit.period=1m"
+      - "traefik.http.middlewares.auth-rate-limit.ratelimit.burst=5"
   catalog-service:
     build: ./Plateforme_API/catalog-service
     environment:
@@ -197,7 +204,7 @@ services:
       MONGO_COLLECTION: catalog
     ports: ["8082:8000"]
     depends_on: [mongodb]
-    labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
+    labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/v1/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
   inventory-service:
     build: ./Plateforme_API/inventory-service
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
@@ -205,7 +212,13 @@ services:
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)", "traefik.http.services.inventory.loadbalancer.server.port=8000"]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.inventory.rule=PathPrefix(`/v1/inventory`)"
+      - "traefik.http.routers.inventory.middlewares=inventory-v1-rewrite"
+      - "traefik.http.middlewares.inventory-v1-rewrite.replacepathregex.regex=^/v1/inventory(.*)"
+      - "traefik.http.middlewares.inventory-v1-rewrite.replacepathregex.replacement=/api/inventory$$1"
+      - "traefik.http.services.inventory.loadbalancer.server.port=8000"
   order-service:
     build: ./Plateforme_API/order-service
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, INVENTORY_URL=http://inventory-service:8000, PAYMENT_URL=http://payment-service:8000]
@@ -219,7 +232,13 @@ services:
         condition: service_started
       data-lake:
         condition: service_healthy
-    labels: ["traefik.enable=true", "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)", "traefik.http.services.orders.loadbalancer.server.port=8000"]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.orders.rule=PathPrefix(`/v1/orders`)"
+      - "traefik.http.routers.orders.middlewares=orders-v1-rewrite"
+      - "traefik.http.middlewares.orders-v1-rewrite.replacepathregex.regex=^/v1/orders(.*)"
+      - "traefik.http.middlewares.orders-v1-rewrite.replacepathregex.replacement=/api/orders$$1"
+      - "traefik.http.services.orders.loadbalancer.server.port=8000"
   payment-service:
     build: ./Plateforme_API/payment-service
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
@@ -227,7 +246,6 @@ services:
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.payment.rule=PathPrefix(`/api/payments`)", "traefik.http.services.payment.loadbalancer.server.port=8000"]
   java-payment-service:
     build: ./services/payment-service
     environment:

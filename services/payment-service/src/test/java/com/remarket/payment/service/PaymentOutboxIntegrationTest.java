@@ -2,20 +2,31 @@ package com.remarket.payment.service;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.remarket.payment.PaymentApplication;
+import com.remarket.payment.api.ApiException;
 import com.remarket.payment.api.PaymentDtos.PaymentRequest;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.networknt.schema.JsonSchema;
+import com.networknt.schema.JsonSchemaFactory;
+import com.networknt.schema.SpecVersion;
+import com.networknt.schema.ValidationMessage;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
@@ -69,32 +80,40 @@ class PaymentOutboxIntegrationTest {
     @Autowired
     private OutboxPublisher publisher;
 
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
     @Test
-    void savesPaymentOnceAndPublishesBothSagaOutcomes() {
+    void savesPaymentOnceAndPublishesBothSagaOutcomesMatchingTheEventSchema() throws Exception {
         UUID successOrder = UUID.randomUUID();
         UUID failedOrder = UUID.randomUUID();
+        String paidKey = UUID.randomUUID().toString();
+        String failedKey = UUID.randomUUID().toString();
         Logger logger = (Logger) LoggerFactory.getLogger(PaymentService.class);
         ListAppender<ILoggingEvent> capturedLogs = new ListAppender<>();
         capturedLogs.start();
         logger.addAppender(capturedLogs);
         PaymentService.PaymentResult paid = paymentService.create(
-                new PaymentRequest(successOrder, 20_000L), "key-paid", UUID.randomUUID().toString());
+                new PaymentRequest(successOrder, 20_000L, "EUR"), paidKey, UUID.randomUUID().toString());
         PaymentService.PaymentResult failed = paymentService.create(
-                new PaymentRequest(failedOrder, 20_001L), "key-failed", UUID.randomUUID().toString());
+                new PaymentRequest(failedOrder, 20_001L, "EUR"), failedKey, UUID.randomUUID().toString());
         PaymentService.PaymentResult duplicate = paymentService.create(
-                new PaymentRequest(successOrder, 100L), "key-paid", UUID.randomUUID().toString());
+                new PaymentRequest(successOrder, 20_000L, "EUR"), paidKey, UUID.randomUUID().toString());
+        ApiException conflict = assertThrows(ApiException.class, () -> paymentService.create(
+                new PaymentRequest(successOrder, 100L, "EUR"), paidKey, UUID.randomUUID().toString()));
         logger.detachAppender(capturedLogs);
 
         assertEquals("paid", paid.payment().status());
         assertEquals("failed", failed.payment().status());
         assertFalse(duplicate.created());
         assertEquals(paid.payment(), duplicate.payment());
+        assertEquals(409, conflict.status().value());
+        assertEquals("IDEMPOTENCY_CONFLICT", conflict.code());
         assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM payments.payments", Integer.class));
         assertEquals(2, jdbc.queryForObject("SELECT count(*) FROM payments.outbox", Integer.class));
         String emittedLogs = capturedLogs.list.stream()
                 .map(ILoggingEvent::getFormattedMessage)
                 .collect(Collectors.joining("\n"));
-        assertFalse(emittedLogs.contains("key-paid"));
+        assertFalse(emittedLogs.contains(paidKey));
 
         try (KafkaConsumer<String, String> consumer = new KafkaConsumer<>(consumerProperties())) {
             consumer.subscribe(List.of(TOPIC));
@@ -106,6 +125,7 @@ class PaymentOutboxIntegrationTest {
                 consumer.poll(Duration.ofMillis(250)).forEach(record -> values.add(record.value()));
             }
             assertEquals(2, values.size());
+            assertEventsConform(values);
             assertTrue(values.stream().anyMatch(value -> value.contains("payment_succeeded")));
             assertTrue(values.stream().anyMatch(value -> value.contains("payment_failed")));
             assertTrue(values.stream().noneMatch(value -> value.contains("AMOUNT_LIMIT_EXCEEDED_200_EUR")
@@ -128,5 +148,17 @@ class PaymentOutboxIntegrationTest {
         properties.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         properties.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         return properties;
+    }
+    private void assertEventsConform(List<String> values) throws Exception {
+        JsonSchema schema;
+        try (var input = Files.newInputStream(
+                Path.of("..", "..", "contracts", "events", "payments-events.schema.json"))) {
+            schema = JsonSchemaFactory.getInstance(SpecVersion.VersionFlag.V202012).getSchema(input);
+        }
+        for (String value : values) {
+            JsonNode event = objectMapper.readTree(value);
+            Set<ValidationMessage> errors = schema.validate(event);
+            assertTrue(errors.isEmpty(), errors.toString());
+        }
     }
 }

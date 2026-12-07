@@ -29,23 +29,33 @@ public class PaymentService {
 
     @Transactional
     public PaymentResult create(PaymentRequest request, String idempotencyKey, String correlationId) {
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "Idempotency-Key is required");
+        if (!isUuidV4(idempotencyKey)) {
+            throw new ApiException(
+                    HttpStatus.BAD_REQUEST, "INVALID_IDEMPOTENCY_KEY",
+                    "Idempotency-Key must be a UUIDv4");
         }
-        if (idempotencyKey.length() > 200) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "Idempotency-Key is too long");
+        if (!"EUR".equals(request.currency())) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "INVALID_CURRENCY", "Currency must be EUR");
         }
         UUID paymentId = UUID.randomUUID();
         List<PaymentResponse> inserted = jdbc.query(
                 "INSERT INTO payments.payments "
                         + "(id, order_id, idempotency_key, amount_cents, currency, status) "
-                        + "VALUES (?, ?, ?, ?, 'EUR', 'pending') "
+                        + "VALUES (?, ?, ?, ?, ?, 'pending') "
                         + "ON CONFLICT (idempotency_key) DO NOTHING "
                         + "RETURNING id, order_id, amount_cents, currency, status, failure_reason, created_at, updated_at",
                 (result, row) -> toPayment(result),
-                paymentId, request.order_id(), idempotencyKey, request.amount_cents());
+                paymentId, request.order_id(), idempotencyKey, request.amount_cents(), request.currency());
         if (inserted.isEmpty()) {
             PaymentResponse existing = findByIdempotencyKey(idempotencyKey);
+            if (!existing.order_id().equals(request.order_id())
+                    || existing.amount_cents() != request.amount_cents()
+                    || !existing.currency().equals(request.currency())) {
+                throw new ApiException(
+                        HttpStatus.CONFLICT,
+                        "IDEMPOTENCY_CONFLICT",
+                        "Idempotency-Key was already used with a different payment request");
+            }
             return new PaymentResult(existing, false);
         }
 
@@ -72,10 +82,14 @@ public class PaymentService {
     }
 
     public List<PaymentResponse> getByOrder(UUID orderId) {
-        return jdbc.query(
+        List<PaymentResponse> payments = jdbc.query(
                 "SELECT id, order_id, amount_cents, currency, status, failure_reason, created_at, updated_at "
                         + "FROM payments.payments WHERE order_id = ? ORDER BY created_at DESC",
                 (result, row) -> toPayment(result), orderId);
+        if (payments.isEmpty()) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Payment not found for order");
+        }
+        return payments;
     }
 
     private PaymentResponse findByIdempotencyKey(String key) {
@@ -103,7 +117,7 @@ public class PaymentService {
 
     private void enqueue(String eventType, PaymentResponse payment, String correlationId) {
         Map<String, Object> payload = new java.util.LinkedHashMap<>();
-        payload.put("payment_id", payment.id().toString());
+        payload.put("payment_id", payment.payment_id().toString());
         payload.put("order_id", payment.order_id().toString());
         payload.put("amount_cents", payment.amount_cents());
         payload.put("currency", payment.currency());
@@ -114,6 +128,7 @@ public class PaymentService {
         Map<String, Object> event = Map.of(
                 "event_id", UUID.randomUUID().toString(),
                 "event_type", eventType,
+                "event_version", "v1",
                 "occurred_at", Instant.now().toString(),
                 "correlation_id", correlationId,
                 "payload", payload);
@@ -123,10 +138,22 @@ public class PaymentService {
                             + "VALUES (?, ?, ?, CAST(? AS jsonb))",
                     UUID.fromString((String) event.get("event_id")),
                     eventType,
-                    payment.id().toString(),
+                    payment.payment_id().toString(),
                     objectMapper.writeValueAsString(event));
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Unable to serialize payment event", exception);
+        }
+    }
+
+    private boolean isUuidV4(String value) {
+        if (value == null) {
+            return false;
+        }
+        try {
+            UUID uuid = UUID.fromString(value);
+            return uuid.version() == 4 && uuid.toString().equalsIgnoreCase(value);
+        } catch (IllegalArgumentException exception) {
+            return false;
         }
     }
 
