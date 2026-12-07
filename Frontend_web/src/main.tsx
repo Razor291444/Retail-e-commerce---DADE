@@ -7,7 +7,8 @@ function App() {
   const [products, setProducts] = useState<Product[]>([]);
   const [error, setError] = useState("");
   useEffect(() => {
-    fetch("/graphql", {method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({query})})
+    const token = window.localStorage.getItem("remarket.access_token");
+    fetch("/v1/graphql", {method:"POST",headers:{"content-type":"application/json", ...(token ? {authorization:`Bearer ${token}`} : {})},body:JSON.stringify({query})})
       .then(async r => {if(!r.ok) throw new Error("Catalogue indisponible");return r.json();})
       .then(data => setProducts(data.data.products)).catch(e => setError(e.message));
   }, []);

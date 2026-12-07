@@ -139,14 +139,6 @@ services:
       timeout: 3s
       retries: 20
       start_period: 10s
-  auth-service:
-    build: ./Plateforme_API/auth-service
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, JWT_SECRET=change-me-in-production]
-    ports: ["8081:8000"]
-    depends_on:
-      postgres-schema:
-        condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.auth.rule=PathPrefix(`/api/auth`)", "traefik.http.services.auth.loadbalancer.server.port=8000"]
   java-auth-service:
     build: ./services/auth-service
     environment:
@@ -167,6 +159,8 @@ services:
       AUTH_SEED_SERVICE_PASSWORD: ${AUTH_SEED_SERVICE_PASSWORD:-}
       AUTH_SEED_ADMIN_EMAIL: ${AUTH_SEED_ADMIN_EMAIL:-}
       AUTH_SEED_ADMIN_PASSWORD: ${AUTH_SEED_ADMIN_PASSWORD:-}
+      AUTH_SEED_CUSTOMER_EMAIL: ${AUTH_SEED_CUSTOMER_EMAIL:-}
+      AUTH_SEED_CUSTOMER_PASSWORD: ${AUTH_SEED_CUSTOMER_PASSWORD:-}
     volumes:
       - ${JWT_KEY_DIRECTORY:-./secrets/jwt}:/run/secrets/jwt:ro
     depends_on:
@@ -182,52 +176,150 @@ services:
       start_period: 30s
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.java-auth.rule=PathPrefix(`/v1/auth`)"
-      - "traefik.http.routers.java-auth.entrypoints=web"
-      - "traefik.http.routers.java-auth.service=java-auth"
+      - "traefik.http.routers.java-auth-public.rule=Path(`/v1/auth/login`) || Path(`/v1/auth/refresh`) || Path(`/v1/auth/otp/request`) || Path(`/v1/auth/otp/verify`)"
+      - "traefik.http.routers.java-auth-public.entrypoints=web"
+      - "traefik.http.routers.java-auth-public.middlewares=request-context@docker,auth-rate-limit@docker"
+      - "traefik.http.routers.java-auth-public.service=java-auth"
+      - "traefik.http.routers.java-auth-protected.rule=Path(`/v1/auth/logout`) || Path(`/v1/admin`) || PathPrefix(`/v1/admin/`)"
+      - "traefik.http.routers.java-auth-protected.entrypoints=web"
+      - "traefik.http.routers.java-auth-protected.middlewares=request-context@docker,auth-rate-limit@docker,jwt-authz@docker"
+      - "traefik.http.routers.java-auth-protected.service=java-auth"
       - "traefik.http.routers.java-jwks.rule=Path(`/.well-known/jwks.json`)"
       - "traefik.http.routers.java-jwks.entrypoints=web"
+      - "traefik.http.routers.java-jwks.middlewares=request-context@docker"
       - "traefik.http.routers.java-jwks.service=java-auth"
       - "traefik.http.services.java-auth.loadbalancer.server.port=8005"
+  gateway-authz:
+    build:
+      context: ./Plateforme_API
+      dockerfile: gateway-authz/Dockerfile
+    environment:
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://java-auth-service:8005/.well-known/jwks.json}
+    depends_on:
+      java-auth-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.gateway-authz.loadbalancer.server.port=8000"
+      - "traefik.http.middlewares.request-context.forwardauth.address=http://gateway-authz:8000/correlation"
+      - "traefik.http.middlewares.request-context.forwardauth.trustForwardHeader=true"
+      - "traefik.http.middlewares.request-context.forwardauth.authResponseHeaders=X-Request-ID"
+      - "traefik.http.middlewares.jwt-authz.forwardauth.address=http://gateway-authz:8000/authorize"
+      - "traefik.http.middlewares.jwt-authz.forwardauth.trustForwardHeader=true"
+      - "traefik.http.middlewares.jwt-authz.forwardauth.authResponseHeaders=X-Authenticated-Sub,X-Authenticated-Roles,X-Request-ID"
+      - "traefik.http.middlewares.auth-rate-limit.ratelimit.average=10"
+      - "traefik.http.middlewares.auth-rate-limit.ratelimit.period=1m"
+      - "traefik.http.middlewares.auth-rate-limit.ratelimit.burst=20"
+      - "traefik.http.middlewares.api-rate-limit.ratelimit.average=100"
+      - "traefik.http.middlewares.api-rate-limit.ratelimit.period=1m"
+      - "traefik.http.middlewares.api-rate-limit.ratelimit.burst=200"
   catalog-service:
-    build: ./Plateforme_API/catalog-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: catalog-service/Dockerfile
     environment:
       MONGO_URL: mongodb://${CATALOG_MONGO_USER}:${CATALOG_MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=${MONGO_DB}
       MONGO_DATABASE: ${MONGO_DB}
       MONGO_COLLECTION: catalog
-    ports: ["8082:8000"]
-    depends_on: [mongodb]
-    labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://java-auth-service:8005/.well-known/jwks.json}
+    depends_on:
+      mongodb:
+        condition: service_started
+      java-auth-service:
+        condition: service_healthy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.catalog.rule=Path(`/v1/graphql`)"
+      - "traefik.http.routers.catalog.entrypoints=web"
+      - "traefik.http.routers.catalog.middlewares=request-context@docker,api-rate-limit@docker,jwt-authz@docker,catalog-path@docker"
+      - "traefik.http.routers.catalog.service=catalog"
+      - "traefik.http.middlewares.catalog-path.replacepath.path=/graphql"
+      - "traefik.http.services.catalog.loadbalancer.server.port=8000"
   inventory-service:
-    build: ./Plateforme_API/inventory-service
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
-    ports: ["8083:8000"]
+    build:
+      context: ./Plateforme_API
+      dockerfile: inventory-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://java-auth-service:8005/.well-known/jwks.json}
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)", "traefik.http.services.inventory.loadbalancer.server.port=8000"]
-  order-service:
-    build: ./Plateforme_API/order-service
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, INVENTORY_URL=http://inventory-service:8000, PAYMENT_URL=http://payment-service:8000]
-    ports: ["8084:8000"]
-    depends_on:
-      postgres:
+      java-auth-service:
         condition: service_healthy
-      inventory-service:
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.inventory.rule=PathPrefix(`/v1/inventory/`)"
+      - "traefik.http.routers.inventory.entrypoints=web"
+      - "traefik.http.routers.inventory.middlewares=request-context@docker,api-rate-limit@docker,jwt-authz@docker,inventory-path@docker"
+      - "traefik.http.routers.inventory.service=inventory"
+      - "traefik.http.middlewares.inventory-path.replacepathregex.regex=^/v1/inventory/(.*)$"
+      - "traefik.http.middlewares.inventory-path.replacepathregex.replacement=/api/inventory/$${1}"
+      - "traefik.http.routers.warehouses.rule=Path(`/v1/warehouses`) || PathPrefix(`/v1/warehouses/`)"
+      - "traefik.http.routers.warehouses.entrypoints=web"
+      - "traefik.http.routers.warehouses.middlewares=request-context@docker,api-rate-limit@docker,jwt-authz@docker,warehouses-path@docker"
+      - "traefik.http.routers.warehouses.service=inventory"
+      - "traefik.http.middlewares.warehouses-path.replacepathregex.regex=^/v1/warehouses/?(.*)$"
+      - "traefik.http.middlewares.warehouses-path.replacepathregex.replacement=/api/warehouses/$${1}"
+      - "traefik.http.services.inventory.loadbalancer.server.port=8000"
+  order-service:
+    build:
+      context: ./Plateforme_API
+      dockerfile: order-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
+      AUTH_URL: http://java-auth-service:8005
+      CATALOG_URL: http://catalog-service:8000
+      INVENTORY_URL: http://inventory-service:8000
+      PAYMENT_URL: http://java-payment-service:8006
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://java-auth-service:8005/.well-known/jwks.json}
+      SERVICE_ACCOUNT_EMAIL: ${AUTH_SEED_SERVICE_EMAIL:-}
+      SERVICE_ACCOUNT_PASSWORD: ${AUTH_SEED_SERVICE_PASSWORD:-}
+    depends_on:
+      postgres-schema:
+        condition: service_completed_successfully
+      java-auth-service:
+        condition: service_healthy
+      java-payment-service:
+        condition: service_healthy
+      catalog-service:
         condition: service_started
-      payment-service:
+      inventory-service:
         condition: service_started
       data-lake:
         condition: service_healthy
-    labels: ["traefik.enable=true", "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)", "traefik.http.services.orders.loadbalancer.server.port=8000"]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.orders-root.rule=Path(`/v1/orders`)"
+      - "traefik.http.routers.orders-root.entrypoints=web"
+      - "traefik.http.routers.orders-root.middlewares=request-context@docker,api-rate-limit@docker,jwt-authz@docker,orders-root-path@docker"
+      - "traefik.http.routers.orders-root.service=orders"
+      - "traefik.http.middlewares.orders-root-path.replacepath.path=/api/orders"
+      - "traefik.http.routers.orders-nested.rule=PathPrefix(`/v1/orders/`)"
+      - "traefik.http.routers.orders-nested.entrypoints=web"
+      - "traefik.http.routers.orders-nested.middlewares=request-context@docker,api-rate-limit@docker,jwt-authz@docker,orders-nested-path@docker"
+      - "traefik.http.routers.orders-nested.service=orders"
+      - "traefik.http.middlewares.orders-nested-path.replacepathregex.regex=^/v1/orders/(.*)$"
+      - "traefik.http.middlewares.orders-nested-path.replacepathregex.replacement=/api/orders/$${1}"
+      - "traefik.http.services.orders.loadbalancer.server.port=8000"
   payment-service:
-    build: ./Plateforme_API/payment-service
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
-    ports: ["8085:8000"]
+    profiles: ["legacy"]
+    build:
+      context: ./Plateforme_API
+      dockerfile: payment-service/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
+      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://java-auth-service:8005/.well-known/jwks.json}
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.payment.rule=PathPrefix(`/api/payments`)", "traefik.http.services.payment.loadbalancer.server.port=8000"]
+      java-auth-service:
+        condition: service_healthy
   java-payment-service:
     build: ./services/payment-service
     environment:
@@ -235,7 +327,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://java-postgres:5432/dbMarketplace
       SPRING_DATASOURCE_USERNAME: ${PAYMENTS_DB_USER:-payments_svc}
       SPRING_DATASOURCE_PASSWORD: ${PAYMENTS_DB_PASSWORD:-change-me-payments}
-      AUTH_JWKS_URI: http://java-auth-service:8005/.well-known/jwks.json
+      AUTH_JWKS_URI: ${AUTH_JWKS_URL:-http://java-auth-service:8005/.well-known/jwks.json}
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
       PAYMENTS_EVENTS_TOPIC: ${PAYMENTS_EVENTS_TOPIC:-payments-events}
     depends_on:
@@ -255,13 +347,23 @@ services:
       - "traefik.enable=true"
       - "traefik.http.routers.java-payment.rule=PathPrefix(`/v1/payments`)"
       - "traefik.http.routers.java-payment.entrypoints=web"
+      - "traefik.http.routers.java-payment.middlewares=request-context@docker,api-rate-limit@docker,jwt-authz@docker"
       - "traefik.http.services.java-payment.loadbalancer.server.port=8006"
   traefik:
     image: traefik:v3.2
-    command: --api.insecure=true --providers.docker=true --providers.docker.exposedbydefault=false --entrypoints.web.address=:80
-    ports: ["80:80", "8088:8080"]
+    command:
+      - "--providers.docker=true"
+      - "--providers.docker.exposedbydefault=false"
+      - "--entrypoints.web.address=:80"
+      - "--entrypoints.web.transport.respondingtimeouts.readtimeout=30s"
+      - "--entrypoints.web.transport.respondingtimeouts.writetimeout=30s"
+      - "--entrypoints.web.transport.respondingtimeouts.idletimeout=90s"
+      - "--serversTransport.forwardingTimeouts.dialTimeout=5s"
+      - "--serversTransport.forwardingTimeouts.responseHeaderTimeout=30s"
+      - "--serversTransport.forwardingTimeouts.idleConnTimeout=90s"
+    ports: ["8080:80"]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
-    depends_on: [auth-service, java-auth-service, catalog-service, inventory-service, order-service, payment-service, java-payment-service]
+    depends_on: [gateway-authz, java-auth-service, catalog-service, inventory-service, order-service, java-payment-service]
   frontend:
     build: ./Frontend_web
     ports: ["3000:80"]

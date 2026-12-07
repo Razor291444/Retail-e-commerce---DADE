@@ -1,6 +1,7 @@
 FROM python:3.13-slim
 WORKDIR /app
-COPY requirements.txt .
+COPY catalog-service/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY app.py .
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
+COPY common /app/common
+COPY catalog-service/app.py .
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]

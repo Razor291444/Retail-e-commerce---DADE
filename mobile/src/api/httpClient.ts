@@ -1,7 +1,7 @@
 import { environment } from "../config/environment";
 import { createUuidV4 } from "../utils/format";
 import { deleteStoredValue, getStoredValue, setStoredValue } from "../utils/storage";
-import type { ApiErrorShape } from "../types/models";
+import type { ApiErrorShape, RbacRole } from "../types/models";
 
 let refreshPromise: Promise<string | null> | null = null;
 
@@ -22,9 +22,10 @@ async function refreshAccessToken(): Promise<string | null> {
         signal: AbortSignal.timeout(environment.timeoutMs),
       });
       if (!response.ok) return null;
-      const data = await response.json() as { access_token: string; refresh_token?: string };
+      const data = await response.json() as { access_token: string; refresh_token?: string; roles?: RbacRole[] };
       await setStoredValue("remarket.access_token", data.access_token);
       if (data.refresh_token) await setStoredValue("remarket.refresh_token", data.refresh_token);
+      if (data.roles) await setStoredValue("remarket.roles", JSON.stringify(data.roles));
       return data.access_token;
     } catch {
       return null;
@@ -35,7 +36,45 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise;
 }
 
-export async function apiRequest<T>(path: string, init: RequestInit = {}, idempotencyKey?: string): Promise<T> {
+export async function revokeSession(): Promise<void> {
+  let refreshToken = await getStoredValue("remarket.refresh_token");
+  if (!refreshToken) return;
+  let accessToken = await getAccessToken();
+
+  const sendLogout = async (): Promise<Response> => {
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      "X-Request-ID": createUuidV4(),
+    });
+    if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+    return fetch(`${environment.gatewayUrl}${environment.restBasePath}/auth/logout`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ refresh_token: refreshToken }),
+      signal: AbortSignal.timeout(environment.timeoutMs),
+    });
+  };
+
+  let response = await sendLogout();
+  if (response.status === 401) {
+    accessToken = await refreshAccessToken();
+    refreshToken = await getStoredValue("remarket.refresh_token");
+    if (!accessToken || !refreshToken) {
+      throw new Error("Session expirée");
+    }
+    response = await sendLogout();
+  }
+  if (!response.ok) {
+    throw new Error(`Déconnexion impossible (${response.status})`);
+  }
+}
+
+export async function apiRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  idempotencyKey?: string,
+  basePath = environment.restBasePath,
+): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
   headers.set("X-Request-ID", createUuidV4());
@@ -45,7 +84,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}, idempo
 
   let response: Response;
   try {
-    response = await fetch(`${environment.gatewayUrl}${environment.restBasePath}${path}`, {
+    response = await fetch(`${environment.gatewayUrl}${basePath}${path}`, {
       ...init,
       headers,
       signal: AbortSignal.timeout(environment.timeoutMs),
@@ -62,7 +101,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}, idempo
       throw { status: 401, message: "Session expirée ou code invalide" } satisfies ApiErrorShape;
     }
     headers.set("Authorization", `Bearer ${refreshed}`);
-    response = await fetch(`${environment.gatewayUrl}${environment.restBasePath}${path}`, { ...init, headers, signal: AbortSignal.timeout(environment.timeoutMs) });
+    response = await fetch(`${environment.gatewayUrl}${basePath}${path}`, { ...init, headers, signal: AbortSignal.timeout(environment.timeoutMs) });
   }
 
   if (!response.ok) {

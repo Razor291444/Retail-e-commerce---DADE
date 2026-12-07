@@ -4,20 +4,25 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.jwt;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.remarket.auth.security.JwtKeyMaterial;
 import com.remarket.auth.service.AuthService;
 import com.remarket.auth.service.AuthService.LoginResult;
 import com.remarket.auth.api.AuthDtos.TokenResponse;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.test.web.servlet.MockMvc;
 
@@ -40,13 +45,21 @@ class AuthControllerTest {
     void returnsAccessAndRefreshTokensOnValidLogin() throws Exception {
         when(authService.login(eq("member@example.test"), eq("correct-password"), anyString()))
                 .thenReturn(new LoginResult(
-                        new TokenResponse("signed-access-token", "opaque-refresh-token", "Bearer"), true));
+                        new TokenResponse(
+                                "signed-access-token",
+                                "opaque-refresh-token",
+                                "Bearer",
+                                List.of("customer"),
+                                900),
+                        true));
 
         mockMvc.perform(post("/v1/auth/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"member@example.test\",\"password\":\"correct-password\"}"))
                 .andExpect(status().isOk())
-                .andExpect(header().exists("X-Request-ID"));
+                .andExpect(header().exists("X-Request-ID"))
+                .andExpect(jsonPath("$.roles[0]").value("customer"))
+                .andExpect(jsonPath("$.expires_in").value(900));
 
         verify(authService).login(eq("member@example.test"), eq("correct-password"), anyString());
     }
@@ -60,5 +73,21 @@ class AuthControllerTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"email\":\"member@example.test\",\"password\":\"wrong-password\"}"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void requiresAuthenticationForLogout() throws Exception {
+        mockMvc.perform(post("/v1/auth/logout")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"refresh_token\":\"opaque-refresh-token\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void deniesAdminApiToCustomerRole() throws Exception {
+        mockMvc.perform(get("/v1/admin/users")
+                        .with(jwt().authorities(
+                                new SimpleGrantedAuthority("ROLE_CUSTOMER"))))
+                .andExpect(status().isForbidden());
     }
 }

@@ -29,7 +29,12 @@ public final class AuthDtos {
             @NotBlank @Pattern(regexp = "^[0-9]{6}$") String code) {
     }
 
-    public record TokenResponse(String access_token, String refresh_token, String token_type) {
+    public record TokenResponse(
+            String access_token,
+            String refresh_token,
+            String token_type,
+            List<String> roles,
+            long expires_in) {
     }
 
     public record OtpAccepted(String status) {

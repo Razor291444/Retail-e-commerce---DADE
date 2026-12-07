@@ -30,5 +30,10 @@ export interface Nutrition100g {
 export interface CartItem { product: Product; quantity: number; mode: "B2C" | "B2B"; }
 export interface OrderLine { productId: number; name: string; quantity: number; unitPriceCents: number; }
 export interface Order { id: number; reference: string; status: SagaStatus; totalCents: number; lines: OrderLine[]; createdAt: string; }
-export interface TokenPair { accessToken: string; refreshToken: string; role: RbacRole; }
+export interface TokenPair {
+  accessToken: string;
+  refreshToken: string;
+  role: RbacRole;
+  roles: RbacRole[];
+}
 export interface ApiErrorShape { status: number; code?: string; message: string; retryAfterSeconds?: number; }

@@ -19,7 +19,9 @@ public class SeedDataConfiguration {
             @Value("${security.seed.service-email:}") String email,
             @Value("${security.seed.service-password:}") String password,
             @Value("${security.seed.admin-email:}") String adminEmail,
-            @Value("${security.seed.admin-password:}") String adminPassword) {
+            @Value("${security.seed.admin-password:}") String adminPassword,
+            @Value("${security.seed.customer-email:}") String customerEmail,
+            @Value("${security.seed.customer-password:}") String customerPassword) {
         return arguments -> {
             if (!enabled) {
                 return;
@@ -31,6 +33,13 @@ public class SeedDataConfiguration {
             }
             seedUser(jdbc, passwordEncoder, adminEmail, adminPassword, "admin");
             seedUser(jdbc, passwordEncoder, email, password, "service_account");
+            if (customerEmail.isBlank() != customerPassword.isBlank()) {
+                throw new IllegalStateException(
+                        "Both customer seed email and password must be configured together");
+            }
+            if (!customerEmail.isBlank()) {
+                seedUser(jdbc, passwordEncoder, customerEmail, customerPassword, "customer");
+            }
         };
     }
 

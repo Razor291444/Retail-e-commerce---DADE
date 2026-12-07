@@ -49,7 +49,7 @@ export function CheckoutScreen() {
     const idempotencyKey = key || await getOrCreateOrderIdempotencyKey();
     setKey(idempotencyKey);
     try {
-      await apiRequest("/orders", { method: "POST", body: JSON.stringify({ customer_id: 1, items: cart.items.map((item) => ({ product_id: item.product.productId, quantity: item.quantity, unit_price_cents: item.product.priceCents })) }) }, idempotencyKey);
+      await apiRequest("/orders", { method: "POST", body: JSON.stringify({ items: cart.items.map((item) => ({ product_id: item.product.productId, quantity: item.quantity })) }) }, idempotencyKey);
       await clearOrderIdempotencyKey(201);
       setMessage("Commande confirmée");
       cart.clear();

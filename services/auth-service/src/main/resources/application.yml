@@ -52,6 +52,8 @@ security:
     service-password: ${AUTH_SEED_SERVICE_PASSWORD:}
     admin-email: ${AUTH_SEED_ADMIN_EMAIL:}
     admin-password: ${AUTH_SEED_ADMIN_PASSWORD:}
+    customer-email: ${AUTH_SEED_CUSTOMER_EMAIL:}
+    customer-password: ${AUTH_SEED_CUSTOMER_PASSWORD:}
 outbox:
   topic: ${AUTH_EVENTS_TOPIC:auth-events}
   poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:1000}
