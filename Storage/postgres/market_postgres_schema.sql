@@ -406,17 +406,6 @@ BEGIN
 END
 $$;
 -- Personne n'accède à la base par défaut ; chaque service se connecte explicitement.
-<<<<<<< HEAD
-<<<<<<< HEAD
-REVOKE ALL ON DATABASE "dbMarketplace" FROM PUBLIC;
-
-GRANT CONNECT ON DATABASE "dbMarketplace"
-=======
-REVOKE ALL ON DATABASE "remarket" FROM PUBLIC;
-
-GRANT CONNECT ON DATABASE "remarket"
->>>>>>> 0464592e208ff37fa5e68994088b9e6ace78cefb
-=======
 REVOKE ALL ON DATABASE "remarket" FROM PUBLIC;
 
 GRANT CONNECT ON DATABASE "remarket"
