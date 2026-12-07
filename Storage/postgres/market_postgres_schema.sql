@@ -66,6 +66,11 @@ CREATE TABLE IF NOT EXISTS orders.orders (
         ON DELETE RESTRICT
 ) PARTITION BY RANGE (created_at);
 
+ALTER TABLE orders.orders DROP CONSTRAINT IF EXISTS orders_status_check;
+ALTER TABLE orders.orders
+    ADD CONSTRAINT orders_status_check
+    CHECK (status IN ('PENDING','PAYMENT_PENDING','PAID','PREPARING','PAYMENT_FAILED','DELIVERED','CANCELLED'));
+
 ALTER SEQUENCE orders.orders_id_seq OWNED BY orders.orders.id;
 
 -- Crée (si absente) la partition du mois contenant p_month.
@@ -125,8 +130,7 @@ CREATE TABLE IF NOT EXISTS orders.idempotency_keys (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Outbox transactionnelle : l'événement est écrit dans la même transaction
--- que la commande, puis publié sur Kafka (volet 4).
+-- Outbox transactionnelle : l'événement est publié sur RabbitMQ après commit.
 CREATE TABLE IF NOT EXISTS orders.outbox (
     id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     aggregate_type  TEXT        NOT NULL,
@@ -135,6 +139,11 @@ CREATE TABLE IF NOT EXISTS orders.outbox (
     payload         JSONB       NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at    TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS orders.inbox (
+    message_id      UUID PRIMARY KEY,
+    processed_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Index (créés sur le parent, propagés aux partitions)
@@ -155,6 +164,10 @@ CREATE TABLE IF NOT EXISTS orders.lake_outbox (
 );
 CREATE INDEX IF NOT EXISTS idx_lake_outbox_unprocessed
     ON orders.lake_outbox (event_key) WHERE processed_at IS NULL;
+
+-- Index on the processed_at column to efficiently query for unprocessed events.
+CREATE INDEX IF NOT EXISTS idx_lake_outbox_processed
+    ON orders.lake_outbox (processed_at) WHERE processed_at IS NOT NULL;
 
 COMMENT ON COLUMN orders.customers.auth_user_id   IS 'Lien logique vers auth.users.id (non contraint)';
 COMMENT ON COLUMN orders.order_items.product_id   IS 'Lien logique vers MongoDB catalog.product_id (non contraint)';
@@ -186,6 +199,11 @@ CREATE TABLE IF NOT EXISTS payments.outbox (
     payload         JSONB       NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at    TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS payments.inbox (
+    message_id      UUID PRIMARY KEY,
+    processed_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_payments_order_id       ON payments.payments (order_id);
@@ -246,6 +264,11 @@ CREATE TABLE IF NOT EXISTS inventory.reservations (
         ON DELETE RESTRICT
 );
 
+ALTER TABLE inventory.reservations
+    DROP CONSTRAINT IF EXISTS uq_reservations_order_product;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_reservations_order_product_warehouse
+    ON inventory.reservations (order_id, product_id, warehouse_id);
+
 CREATE TABLE IF NOT EXISTS inventory.outbox (
     id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     aggregate_type  TEXT        NOT NULL,
@@ -254,6 +277,11 @@ CREATE TABLE IF NOT EXISTS inventory.outbox (
     payload         JSONB       NOT NULL,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
     published_at    TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS inventory.inbox (
+    message_id      UUID PRIMARY KEY,
+    processed_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 CREATE INDEX IF NOT EXISTS idx_stock_warehouse_id      ON inventory.stock (warehouse_id);
@@ -378,6 +406,17 @@ BEGIN
 END
 $$;
 -- Personne n'accède à la base par défaut ; chaque service se connecte explicitement.
+<<<<<<< HEAD
+<<<<<<< HEAD
+REVOKE ALL ON DATABASE "dbMarketplace" FROM PUBLIC;
+
+GRANT CONNECT ON DATABASE "dbMarketplace"
+=======
+REVOKE ALL ON DATABASE "remarket" FROM PUBLIC;
+
+GRANT CONNECT ON DATABASE "remarket"
+>>>>>>> 0464592e208ff37fa5e68994088b9e6ace78cefb
+=======
 REVOKE ALL ON DATABASE "remarket" FROM PUBLIC;
 
 GRANT CONNECT ON DATABASE "remarket"

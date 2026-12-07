@@ -1,0 +1,42 @@
+server:
+  port: ${SERVER_PORT:8006}
+  forward-headers-strategy: framework
+spring:
+  application:
+    name: payment-service
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/dbMarketplace}
+    username: ${SPRING_DATASOURCE_USERNAME:payments_svc}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  flyway:
+    schemas: payments
+    default-schema: payments
+    create-schemas: false
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: payment-service
+logging:
+  config: classpath:logback-spring.xml
+security:
+  jwk-set-uri: ${AUTH_JWKS_URI:http://java-auth-service:8005/.well-known/jwks.json}
+outbox:
+  topic: ${PAYMENTS_EVENTS_TOPIC:payments-events}
+  poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:1000}

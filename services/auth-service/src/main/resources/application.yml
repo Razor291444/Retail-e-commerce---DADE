@@ -1,0 +1,57 @@
+server:
+  port: ${SERVER_PORT:8005}
+  forward-headers-strategy: framework
+spring:
+  application:
+    name: auth-service
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/dbMarketplace}
+    username: ${SPRING_DATASOURCE_USERNAME:auth_svc}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  flyway:
+    schemas: auth
+    default-schema: auth
+    create-schemas: false
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus,info
+  endpoint:
+    health:
+      probes:
+        enabled: true
+      show-details: never
+  metrics:
+    tags:
+      application: auth-service
+logging:
+  config: classpath:logback-spring.xml
+security:
+  jwt:
+    private-key-path: ${JWT_PRIVATE_KEY_PATH:}
+    public-key-path: ${JWT_PUBLIC_KEY_PATH:}
+    key-id: ${JWT_KEY_ID:remarket-auth-key}
+    access-token-minutes: ${JWT_ACCESS_TOKEN_MINUTES:15}
+  otp:
+    delivery-url: ${OTP_DELIVERY_URL:}
+    delivery-bearer-token: ${OTP_DELIVERY_BEARER_TOKEN:}
+    lifetime-minutes: 5
+    max-attempts: 3
+  seed:
+    enabled: ${AUTH_SEED_TEST_USERS:false}
+    service-email: ${AUTH_SEED_SERVICE_EMAIL:}
+    service-password: ${AUTH_SEED_SERVICE_PASSWORD:}
+    admin-email: ${AUTH_SEED_ADMIN_EMAIL:}
+    admin-password: ${AUTH_SEED_ADMIN_PASSWORD:}
+outbox:
+  topic: ${AUTH_EVENTS_TOPIC:auth-events}
+  poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:1000}
