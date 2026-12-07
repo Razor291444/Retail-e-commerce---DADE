@@ -34,6 +34,53 @@ Invoke-RestMethod http://localhost:8082/health
 docker compose ps
 ```
 
+## Datalake RustFS
+
+RustFS et le worker `data-lake` sont lancés dans Docker Compose. Les fichiers
+de données persistants de RustFS sont stockés sous `Storage/datalake` sur
+l'hôte, monté dans le conteneur sur `/data`. Arrêtez RustFS Launcher avant de
+lancer Compose s'il utilise déjà les ports `9000` ou `9001`.
+
+L'API S3 est joignable depuis les conteneurs via `http://rustfs:9000` et la
+console depuis l'hôte via `http://localhost:9001`. Le bucket
+`remarket-lake` est créé automatiquement. Les clés d'accès sont configurées
+par `RUSTFS_ACCESS_KEY` et `RUSTFS_SECRET_KEY` dans `.env`.
+
+Le worker copie les snapshots des tables PostgreSQL et du catalogue MongoDB en Parquet dans les zones
+`raw/staging/curated/consumption`, et capte les créations de commandes par
+micro-batch via l'outbox transactionnelle. Le registre et l'historique
+d'ingestion sont disponibles dans `lake_catalog.datasets` et
+`lake_catalog.ingestion_runs` de PostgreSQL.
+
+Voir le guide [Datalake RustFS](docs/architecture/data-lake.md) pour le schéma
+d'architecture, le catalogue des datasets, les paramètres, les limites et les
+étapes de vérification.
+
+## Services Java Authentification et Paiement
+
+Les services Spring Boot 3 / Java 21 sont ajoutés en parallèle sous
+`services/auth-service` et `services/payment-service`. Les applications FastAPI
+existantes restent inchangées et continuent de servir les routes `/api/auth` et
+`/api/payments`; les nouveaux services Java exposent `/v1/auth`,
+`/.well-known/jwks.json` et `/v1/payments` via Traefik.
+
+Les deux services partagent le conteneur PostgreSQL dédié `dbMarketplace` mais
+se connectent avec les rôles distincts `auth_svc` et `payments_svc`, chacun
+limité à son schéma. Ils publient les événements des tables outbox vers Kafka
+(`auth-events` et `payments-events`). Pour Compose, générez des clés RSA
+locales (non suivies par Git), copiez `.env.example` vers `.env`, puis lancez
+`docker compose up --build` :
+
+```powershell
+New-Item -ItemType Directory -Force secrets\jwt | Out-Null
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out secrets\jwt\private.pem
+openssl pkey -in secrets\jwt\private.pem -pubout -out secrets\jwt\public.pem
+```
+
+Seul le profil de test génère une clé RSA éphémère en mémoire. L'OTP nécessite
+un fournisseur SMS configuré via `OTP_DELIVERY_URL` (et éventuellement
+`OTP_DELIVERY_BEARER_TOKEN`).
+
 ## Catalogue Open Food Facts
 
 Le catalogue est exclusivement stocké dans MongoDB. PostgreSQL conserve

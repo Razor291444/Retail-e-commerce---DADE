@@ -28,6 +28,9 @@ replay_pid*
 .env
 .env.*
 !.env.example
+secrets/
+**/*.pem
+**/*.key
 
 # Java / Maven
 **/target/
@@ -49,7 +52,6 @@ replay_pid*
 Thumbs.db
 
 *__pycache__/
-
 
 # RustFS local object data
 Storage/datalake/**

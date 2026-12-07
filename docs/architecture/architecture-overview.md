@@ -658,6 +658,20 @@ Le développement peut être réalisé progressivement :
 9. Développer le frontend web.
 10. Mettre en place les événements RabbitMQ et les tests d'intégration.
 11. Ajouter et tester la fonctionnalité bonus.
+
+---
+
+## 15. Datalake RustFS
+
+Le dépôt inclut un worker d'ingestion qui charge les tables PostgreSQL et le
+catalogue MongoDB en batch, et capture les créations de commandes depuis une
+outbox transactionnelle. Il écrit des datasets Parquet dans les zones objet
+`raw`, `staging`, `curated` et `consumption` de RustFS. Les métadonnées des
+datasets, l'historique des exécutions et les checkpoints sont enregistrés dans
+`lake_catalog` dans PostgreSQL.
+
+Le détail du flux, du dictionnaire de données, des démarrages et des limites de
+cette première version est décrit dans [data-lake.md](data-lake.md).
 12. Finaliser la documentation et préparer la démonstration.
 13. Développer l'application mobile lorsque le périmètre et le temps disponible le permettent.
 

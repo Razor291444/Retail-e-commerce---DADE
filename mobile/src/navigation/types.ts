@@ -1,0 +1,16 @@
+export type AuthStackParamList = {
+  Login: undefined;
+  OtpVerify: { phone: string };
+};
+export type MainTabsParamList = {
+  Catalog: undefined;
+  Scan: undefined;
+  Cart: undefined;
+  Orders: undefined;
+};
+export type RootStackParamList = {
+  MainTabs: undefined;
+  ProductDetail: { productId: number };
+  Checkout: undefined;
+  OrderTracking: { orderId: number };
+};
