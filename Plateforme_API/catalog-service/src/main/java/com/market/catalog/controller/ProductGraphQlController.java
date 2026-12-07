@@ -7,6 +7,8 @@ import com.market.catalog.service.ProductService;
 import org.springframework.graphql.data.method.annotation.Argument;
 import org.springframework.graphql.data.method.annotation.QueryMapping;
 import org.springframework.stereotype.Controller;
+import com.market.catalog.dto.CreateProductInput;
+import org.springframework.graphql.data.method.annotation.MutationMapping;
 
 /** Pas de logique ici : on reçoit, on délègue au service, on renvoie. */
 @Controller
@@ -30,5 +32,11 @@ public class ProductGraphQlController {
                                    @Argument int limit,
                                    @Argument int offset) {
         return service.search(filter, limit, offset);
+    }
+
+        /** Relié au champ "createProduct" du type Mutation. */
+    @MutationMapping
+    public ProductDto createProduct(@Argument CreateProductInput input) {
+        return service.create(input);
     }
 }
