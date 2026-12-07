@@ -26,6 +26,13 @@ Applications :
 | Auth REST direct | http://localhost:8081 |
 | Catalogue GraphQL direct | http://localhost:8082/graphql |
 
+## Contrat API
+
+Le contrat commun des microservices est défini dans [openapi.yaml](openapi.yaml).
+Il documente les serveurs locaux et Docker, les payloads, les erreurs, le
+catalogue GraphQL et les règles d'idempotence. Les tests de contrat peuvent
+remplacer un service par un mock sans dépendre de son implémentation.
+
 Les services exposent aussi `/health`. Par exemple :
 
 ```powershell
@@ -33,6 +40,16 @@ Invoke-RestMethod http://localhost:8081/health
 Invoke-RestMethod http://localhost:8082/health
 docker compose ps
 ```
+
+### Tester les API dans Swagger UI
+
+Les interfaces OpenAPI des services Order, Inventory et Payment sont
+disponibles respectivement sur [Orders](http://localhost:8084/docs),
+[Inventory](http://localhost:8083/docs) et
+[Payments](http://localhost:8085/docs). La création d'une commande répond
+`202 Accepted`; son paiement et sa réservation de stock sont traités ensuite
+par le Saga RabbitMQ. Les étapes de test et exemples de requêtes sont décrits
+dans le [guide des API et du Saga](docs/architecture/microservices-saga.md).
 
 ## Datalake RustFS
 

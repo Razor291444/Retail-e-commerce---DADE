@@ -24,7 +24,7 @@ s3://remarket-lake/
   consumption/orders/orders/ingest_date=2026-11-24/...
 ```
 
-Le format est du Parquet partitionné, avec des datasets logiques référencés dans `lake_catalog.datasets`. Cette première version n'utilise pas encore de format de table transactionnel comme Apache Iceberg/Delta : les fichiers Parquet sont immuables par exécution, mais les mises à jour et suppressions source ne sont pas répercutées comme des mutations de table. Pour plusieurs écrivains, les mises à jour incrémentales ou les requêtes SQL concurrentes, ajouter Iceberg/Delta et un moteur de requête (Spark/Trino) avant l'usage de production.
+Le format est du Parquet partitionné, avec des datasets logiques référencés dans `lake_catalog.datasets`. Cette première version n'utilise pas encore de format de table transactionnel comme Apache Iceberg/Delta : les fichiers sont stables par exécution logique et une reprise réécrit les mêmes clés, mais les mises à jour et suppressions source ne sont pas répercutées comme des mutations de table. Pour plusieurs écrivains, les mises à jour incrémentales ou les requêtes SQL concurrentes, ajouter Iceberg/Delta et un moteur de requête (Spark/Trino) avant l'usage de production.
 
 ## Zones et transformations
 
@@ -47,7 +47,9 @@ Le batch est relançable : chaque exécution possède un identifiant unique dans
 
 ### Streaming / micro-batch
 
-Lors de la création d'une commande, `order-service` insère `order.created` dans `orders.lake_outbox` dans la même transaction que la commande et ses lignes. Le worker interroge les événements sans `processed_at` toutes les 2 secondes (`STREAM_POLL_SECONDS`), écrit les micro-lots, marque les événements traités puis met à jour le high-water mark de `lake_catalog.checkpoints`. Le filtre sur le marqueur évite de perdre un événement si des transactions concurrentes obtiennent leurs séquences dans un ordre différent de leur commit. Les clés d'objet dépendent de la plage de séquences : un redémarrage avant le marqueur réécrit la même clé, ce qui fournit une livraison au-moins-une-fois avec reprise idempotente pour un worker unique.
+Lors de la création d'une commande, `order-service` insère `order.created` dans `orders.lake_outbox` dans la même transaction que la commande et ses lignes. Le worker interroge les événements sans `processed_at` toutes les 2 secondes (`STREAM_POLL_SECONDS`), persiste l'appartenance et la date de partition du micro-lot avant l'upload, écrit les quatre zones, marque les événements traités puis met à jour le high-water mark de `lake_catalog.checkpoints`. Le filtre sur le marqueur évite de perdre un événement si des transactions concurrentes obtiennent leurs séquences dans un ordre différent de leur commit. En cas d'échec, le même lot et les mêmes clés/partitions sont réessayés; les objets déjà déposés sont remplacés et le run est marqué `FAILED` avec sa progression.
+
+Les datasets batch sont traités indépendamment. Une source indisponible produit un run `FAILED` avec le nombre de lignes traité et sa cible, sans empêcher les autres datasets ni le polling de l'outbox. Le worker réessaie les snapshots lors du prochain intervalle batch.
 
 Le flux initial couvre uniquement la création des commandes. Pour les paiements, stocks et changements de statut, ajouter une outbox par domaine et des consommateurs/checkpoints distincts ; ne pas lire directement les tables transactionnelles comme substitut à un CDC complet.
 
@@ -56,8 +58,9 @@ Le flux initial couvre uniquement la création des commandes. Pour les paiements
 Le worker crée et maintient dans PostgreSQL :
 
 - `lake_catalog.datasets` : nom logique, description, source, mode d'ingestion, clé primaire et classification.
-- `lake_catalog.ingestion_runs` : identifiant de run, source, préfixe cible, nombre de lignes, état et horodatages.
+- `lake_catalog.ingestion_runs` : identifiant de run, source, clés d'objets ou préfixe cible, nombre de lignes, état et horodatages.
 - `lake_catalog.checkpoints` : dernier numéro d'événement traité pour chaque flux.
+- `lake_catalog.event_batches` : membres, date de partition, clés déjà écrites et état du micro-lot courant.
 
 Datasets enregistrés :
 
@@ -89,7 +92,7 @@ ORDER BY started_at DESC;
 
 1. Créer ou compléter `.env` à partir de `.env.example` et remplacer les valeurs de démonstration, notamment les identifiants RustFS.
 2. Arrêter RustFS Launcher s'il est actif afin de libérer les ports `9000` et `9001`.
-3. Démarrer `docker compose up --build`. Compose démarre RustFS avec `Storage/datalake` monté en `/data`; le bucket `remarket-lake` est créé automatiquement. Le service ponctuel `postgres-schema` applique `Storage/postgres/market_postgres_schema.sql` après que PostgreSQL est sain, y compris sur un volume existant, avant le démarrage des services qui en dépendent. Cette application est idempotente et ne réinitialise pas le volume.
+3. Démarrer `docker compose up --build`. Compose démarre RustFS avec `Storage/datalake` monté en `/data`; le bucket `remarket-lake` est créé automatiquement. Le service ponctuel `postgres-schema` applique `Storage/postgres/market_postgres_schema.sql` après que PostgreSQL est sain, y compris sur un volume existant, avant le démarrage des services qui en dépendent. Cette application est idempotente et ne réinitialise pas le volume. `order-service` dépend du schéma PostgreSQL, pas de la disponibilité du worker analytique.
 4. Créer/charger les données métier via l'application ou `Storage/data-generator/market_datagen.py`.
 5. Suivre `docker compose logs -f data-lake`. Une exécution batch initiale doit être suivie de logs `Batch ...`; les commandes créées ensuite donnent `Streaming orders.events`.
 6. Vérifier les objets dans le bucket `remarket-lake` via la console RustFS (`http://localhost:9001`) et le catalogue SQL dans la base `remarket`.
@@ -98,4 +101,4 @@ ORDER BY started_at DESC;
 
 Si une ancienne instance Compose utilisait le volume Docker nommé `rustfs-data`, ce volume n'est pas copié dans `Storage/datalake` automatiquement. Il reste séparé et doit être migré via l'API S3 avant de supprimer l'ancien volume. Le contenu de `Storage/datalake` est ignoré par Git et reste persistant lors d'un `docker compose down`.
 
-Les scripts PostgreSQL de `docker-entrypoint-initdb.d` ne sont joués que sur un volume neuf. Le service Compose `postgres-schema` applique donc aussi le schéma métier à chaque démarrage; les services applicatifs attendent sa réussite, tandis que `order-service` attend que PostgreSQL reste sain. Les clés par défaut du compose sont réservées au développement local : utiliser des secrets dédiés et restreindre le réseau/console pour tout déploiement partagé.
+Les scripts PostgreSQL de `docker-entrypoint-initdb.d` ne sont joués que sur un volume neuf. Le service Compose `postgres-schema` applique donc aussi le schéma métier à chaque démarrage; les services applicatifs attendent sa réussite. Les clés par défaut du compose sont réservées au développement local : utiliser des secrets dédiés et restreindre le réseau/console pour tout déploiement partagé.

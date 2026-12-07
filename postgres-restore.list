@@ -1,0 +1,47 @@
+;
+; Archive created at 2026-12-04 17:02:44 UTC
+;     dbname: dbMarketplace
+;     TOC Entries: 38
+;     Compression: gzip
+;     Dump Version: 1.16-0
+;     Format: CUSTOM
+;     Integer: 4 bytes
+;     Offset: 8 bytes
+;     Dumped from database version: 18.6
+;     Dumped by pg_dump version: 18.6
+;
+;
+; Selected TOC Entries:
+;
+5323; 0 17748 TABLE DATA auth users postgres
+5327; 0 17794 TABLE DATA auth refresh_tokens postgres
+5326; 0 17777 TABLE DATA auth user_roles postgres
+5328; 0 17831 TABLE DATA integration product_mapping postgres
+5321; 0 17722 TABLE DATA inventory outbox postgres
+5317; 0 17656 TABLE DATA inventory warehouse postgres
+5318; 0 17669 TABLE DATA inventory stock postgres
+5320; 0 17693 TABLE DATA inventory reservations postgres
+5296; 0 17195 TABLE DATA orders customers postgres
+5311; 0 17560 TABLE DATA orders idempotency_keys postgres
+5310; 0 17504 TABLE DATA orders order_items postgres
+5299; 0 17263 TABLE DATA orders orders_2026_05 postgres
+5300; 0 17287 TABLE DATA orders orders_2026_06 postgres
+5301; 0 17311 TABLE DATA orders orders_2026_07 postgres
+5302; 0 17335 TABLE DATA orders orders_2026_08 postgres
+5303; 0 17359 TABLE DATA orders orders_2026_09 postgres
+5304; 0 17383 TABLE DATA orders orders_2026_10 postgres
+5305; 0 17407 TABLE DATA orders orders_2026_11 postgres
+5306; 0 17431 TABLE DATA orders orders_2026_12 postgres
+5307; 0 17455 TABLE DATA orders orders_2027_01 postgres
+5308; 0 17479 TABLE DATA orders orders_2027_02 postgres
+5298; 0 17239 TABLE DATA orders orders_default postgres
+5312; 0 17571 TABLE DATA orders outbox postgres
+5315; 0 17637 TABLE DATA payments outbox postgres
+5314; 0 17614 TABLE DATA payments payments postgres
+5336; 0 0 SEQUENCE SET auth users_id_seq postgres
+5337; 0 0 SEQUENCE SET inventory reservations_id_seq postgres
+5338; 0 0 SEQUENCE SET inventory warehouse_id_seq postgres
+5339; 0 0 SEQUENCE SET orders customers_id_seq postgres
+5340; 0 0 SEQUENCE SET orders order_items_id_seq postgres
+5341; 0 0 SEQUENCE SET orders orders_id_seq postgres
+5342; 0 0 SEQUENCE SET payments payments_id_seq postgres
