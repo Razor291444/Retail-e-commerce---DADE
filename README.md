@@ -41,19 +41,6 @@ Invoke-RestMethod http://localhost:8082/health
 docker compose ps
 ```
 
-<<<<<<< HEAD
-=======
-### Tester les API dans Swagger UI
-
-Les interfaces OpenAPI des services Order, Inventory et Payment sont
-disponibles respectivement sur [Orders](http://localhost:8084/docs),
-[Inventory](http://localhost:8083/docs) et
-[Payments](http://localhost:8085/docs). La création d'une commande répond
-`202 Accepted`; son paiement et sa réservation de stock sont traités ensuite
-par le Saga RabbitMQ. Les étapes de test et exemples de requêtes sont décrits
-dans le [guide des API et du Saga](docs/architecture/microservices-saga.md).
-
->>>>>>> feature/datalake
 ## Datalake RustFS
 
 RustFS et le worker `data-lake` sont lancés dans Docker Compose. Les fichiers
@@ -100,6 +87,38 @@ openssl pkey -in secrets\jwt\private.pem -pubout -out secrets\jwt\public.pem
 Seul le profil de test génère une clé RSA éphémère en mémoire. L'OTP nécessite
 un fournisseur SMS configuré via `OTP_DELIVERY_URL` (et éventuellement
 `OTP_DELIVERY_BEARER_TOKEN`).
+
+### Tester les API dans Swagger UI
+
+Les interfaces OpenAPI des services Order, Inventory et Payment sont
+disponibles respectivement sur [Orders](http://localhost:8084/docs),
+[Inventory](http://localhost:8083/docs) et
+[Payments](http://localhost:8085/docs). La création d'une commande répond
+`202 Accepted`; son paiement et sa réservation de stock sont traités ensuite
+par le Saga RabbitMQ. Les étapes de test et exemples de requêtes sont décrits
+dans le [guide des API et du Saga](docs/architecture/microservices-saga.md).
+
+## Datalake RustFS
+
+RustFS et le worker `data-lake` sont lancés dans Docker Compose. Les fichiers
+de données persistants de RustFS sont stockés sous `Storage/datalake` sur
+l'hôte, monté dans le conteneur sur `/data`. Arrêtez RustFS Launcher avant de
+lancer Compose s'il utilise déjà les ports `9000` ou `9001`.
+
+L'API S3 est joignable depuis les conteneurs via `http://rustfs:9000` et la
+console depuis l'hôte via `http://localhost:9001`. Le bucket
+`remarket-lake` est créé automatiquement. Les clés d'accès sont configurées
+par `RUSTFS_ACCESS_KEY` et `RUSTFS_SECRET_KEY` dans `.env`.
+
+Le worker copie les snapshots des tables PostgreSQL et du catalogue MongoDB en Parquet dans les zones
+`raw/staging/curated/consumption`, et capte les créations de commandes par
+micro-batch via l'outbox transactionnelle. Le registre et l'historique
+d'ingestion sont disponibles dans `lake_catalog.datasets` et
+`lake_catalog.ingestion_runs` de PostgreSQL.
+
+Voir le guide [Datalake RustFS](docs/architecture/data-lake.md) pour le schéma
+d'architecture, le catalogue des datasets, les paramètres, les limites et les
+étapes de vérification.
 
 ## Catalogue Open Food Facts
 
