@@ -66,9 +66,11 @@ Ce sont les champs que Spark lit pour les ventes.
 { "order_id": 42, "total_cents": 1598, "currency": "EUR",
   "items": [ { "product_id": 1, "quantity": 2, "unit_price_cents": 799 } ] }
 
-// order_confirmed, order_failed, order_cancelled
-{ "order_id": 42, "reason": "INSUFFICIENT_STOCK" }   // reason : seulement si échec ou annulation
-```
+// order_confirmed
+{ "order_id": 42, "total_cents": 1598, "currency": "EUR" }
+
+// order_failed, order_cancelled
+{ "order_id": 42, "reason": "INSUFFICIENT_STOCK" }
 
 ## 6. Stratégie d'évolution
 
