@@ -76,7 +76,15 @@ services:
       - ./Storage/mongodb/mongo_init.js:/docker-entrypoint-initdb.d/01-mongo-init.js:ro
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
     ports: ["5672:5672", "15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
   kafka:
     image: apache/kafka:3.9.0
     environment:
@@ -202,20 +210,30 @@ services:
     build:
       context: ./Plateforme_API
       dockerfile: inventory-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
+    environment:
+      - DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2F
     ports: ["8083:8000"]
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
     labels: ["traefik.enable=true", "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)", "traefik.http.services.inventory.loadbalancer.server.port=8000"]
   order-service:
     build:
       context: ./Plateforme_API
       dockerfile: order-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, INVENTORY_URL=http://inventory-service:8000, PAYMENT_URL=http://payment-service:8000]
+    environment:
+      - DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket
+      - INVENTORY_URL=http://inventory-service:8000
+      - PAYMENT_URL=http://payment-service:8000
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2F
     ports: ["8084:8000"]
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq:
         condition: service_healthy
       inventory-service:
         condition: service_started
@@ -228,11 +246,15 @@ services:
     build:
       context: ./Plateforme_API
       dockerfile: payment-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
+    environment:
+      - DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket
+      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2F
     ports: ["8085:8000"]
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
+      rabbitmq:
+        condition: service_healthy
     labels: ["traefik.enable=true", "traefik.http.routers.payment.rule=PathPrefix(`/api/payments`)", "traefik.http.services.payment.loadbalancer.server.port=8000"]
   java-payment-service:
     build: ./services/payment-service
