@@ -52,6 +52,48 @@ Nommage : `<domaine>-events`. 3 partitions, rétention 7 jours.
 
 ## 4. Pour publier (rappel)
 
-- Adresse depuis un conteneur : `kafka:9092`
+- Cluster de 3 brokers : réplication 3, `min.insync.replicas=2`, producteurs en `acks=all`.
+- Adresse depuis un conteneur : `kafka:9092,kafka-2:9092,kafka-3:9092`
 - Adresse depuis votre machine : `localhost:29092`
 - Valeur : le JSON de l'enveloppe ; clé : selon le tableau.
+
+## 5. Payloads des événements de commande (v1)
+
+Ce sont les champs que Spark lit pour les ventes.
+
+```json
+// order_created
+{ "order_id": 42, "total_cents": 1598, "currency": "EUR",
+  "items": [ { "product_id": 1, "quantity": 2, "unit_price_cents": 799 } ] }
+
+// order_confirmed, order_failed, order_cancelled
+{ "order_id": 42, "reason": "INSUFFICIENT_STOCK" }   // reason : seulement si échec ou annulation
+```
+
+## 6. Stratégie d'évolution
+
+Un consommateur doit **ignorer** les champs et les `event_type` qu'il ne connaît pas.
+
+| Changement | Cassant ? | Que faire |
+|---|---|---|
+| Ajouter un champ **optionnel** au `payload` | non | Même `event_version`, mettre à jour ce contrat |
+| Ajouter un nouvel `event_type` | non | Ajouter au tableau des topics |
+| Ajouter un topic | non | Ajouter ici **et** dans `kafka-init` (docker-compose) |
+| Supprimer, renommer un champ, changer son type ou son unité | **oui** | `event_version` + 1 (voir ci-dessous) |
+| Changer la clé de partition ou le sens d'un champ | interdit | Créer un nouvel `event_type` |
+
+Pour un changement cassant :
+1. On documente la v2 ici, à côté de la v1.
+2. Les consommateurs sont mis à jour pour lire **v1 et v2**.
+3. Le producteur publie la v2.
+4. La v1 est retirée du contrat après **7 jours** (la rétention Kafka) : plus aucun message v1 ne peut alors être relu.
+
+## 7. Règles de traitement (Spark)
+
+| Cas | Règle |
+|---|---|
+| **Événement invalide** (champ obligatoire manquant, mauvais type, JSON illisible) | Non compté, mis en **quarantaine** avec la raison du rejet |
+| **Doublon** (même `event_id`) | Compté **une seule fois** |
+| **Événement en retard** | Le temps de référence est `occurred_at`, pas l'heure d'arrivée. Spark accepte **2 minutes** de retard (watermark). Au-delà, l'événement n'est **pas compté** dans les chiffres temps réel. Il reste dans Kafka (7 jours) et dans la zone `raw` du Data Lake : un traitement batch peut le réintégrer. |
+| **Arrêt de Spark** | Au redémarrage, Spark reprend depuis son **checkpoint** : rien n'est perdu ni compté deux fois |
+| **Fenêtres** | Agrégats par fenêtre d'**1 minute**, basés sur `occurred_at` |
