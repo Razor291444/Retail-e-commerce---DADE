@@ -3,9 +3,14 @@ import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import type { AuthStackParamList, MainTabsParamList, RootStackParamList } from "./types";
-import { LoginScreen, OtpVerifyScreen } from "../screens/AuthScreens";
-import { CatalogScreen } from "../screens/CatalogScreen";
-import { QrScanScreen, CartScreen, OrdersListScreen, ProductDetailScreen, CheckoutScreen, OrderTrackingScreen } from "../screens/MoreScreens";
+import { LoginScreen, OtpVerifyScreen } from "../screens/auth/LoginScreen";
+import { QrScanScreen } from "../screens/MoreScreens";
+import { CatalogScreen } from "../screens/catalog/CatalogScreen";
+import { ProductDetailScreen } from "../screens/catalog/ProductDetailScreen";
+import { CartScreen } from "../screens/cart/CartScreen";
+import { CheckoutScreen } from "../screens/orders/CheckoutScreen";
+import { OrdersListScreen } from "../screens/orders/OrdersListScreen";
+import { OrderTrackingScreen } from "../screens/orders/OrderTrackingScreen";
 import { useAuth } from "../store/AuthContext";
 import { theme } from "../theme/tokens";
 
