@@ -110,9 +110,10 @@ def log_progress(spark):
         if not p:
             continue
         lag = (p["sources"][0].get("metrics") or {}).get("maxOffsetsBehindLatest")
-        dropped = sum(op.get("numRowsDroppedByWatermark", 0) for op in p.get("stateOperators", []))
+        dropped = sum(op.get("numRowsDroppedByWatermark", 0)
+                      for prog in q.recentProgress for op in prog.get("stateOperators", []))
         watermark = p.get("eventTime", {}).get("watermark")
-        print(f"[suivi] {q.name} : lag={lag} message(s), ignorés car en retard={dropped}, watermark={watermark}",
+        print(f"[suivi] {q.name} : lag={lag} message(s), ignorés car en retard (lots récents)={dropped}, watermark={watermark}",
               flush=True)
 
 
@@ -131,7 +132,9 @@ def main():
            .option("subscribe", TOPIC)
            .option("startingOffsets", "earliest")   # 1er démarrage ; ensuite c'est le checkpoint qui décide
            .option("failOnDataLoss", "false")
+           .option("maxOffsetsPerTrigger", "100")   # au plus 100 messages par lot : Spark n'est jamais submergé
            .load())
+    
 
     parsed = (raw
               .select("topic", "partition", "offset", F.col("value").cast("string").alias("json"))
@@ -179,7 +182,7 @@ def main():
      .option("checkpointLocation", f"{CHECKPOINTS}/quarantine")
      .trigger(processingTime="10 seconds").start())
 
-    while not spark.streams.awaitAnyTermination(30):
+    while not spark.streams.awaitAnyTermination(10):
         log_progress(spark)
 
 

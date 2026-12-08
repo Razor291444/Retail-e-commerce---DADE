@@ -99,3 +99,38 @@ Pour un changement cassant :
 | **Événement en retard** | Le temps de référence est `occurred_at`, pas l'heure d'arrivée. Spark accepte **2 minutes** de retard (watermark). Au-delà, l'événement n'est **pas compté** dans les chiffres temps réel. Il reste dans Kafka (7 jours) et dans la zone `raw` du Data Lake : un traitement batch peut le réintégrer. |
 | **Arrêt de Spark** | Au redémarrage, Spark reprend depuis son **checkpoint** : rien n'est perdu ni compté deux fois |
 | **Fenêtres** | Agrégats par fenêtre d'**1 minute**, basés sur `occurred_at` |
+
+## 8. Sorties de Spark (à lire par le dashboard et les alertes)
+
+Base PostgreSQL `remarket` (service `postgres`), schéma `analytics`. Les tables sont créées par le job Spark au démarrage. **Lecture seule** pour les autres services.
+
+### `analytics.sales_per_minute` : une ligne par minute
+
+| Colonne | Type | Sens |
+|---|---|---|
+| `window_start` | timestamptz (clé) | Début de la minute (UTC) |
+| `window_end` | timestamptz | Fin de la minute |
+| `orders_created` | integer | Commandes créées |
+| `orders_confirmed` | integer | Commandes confirmées |
+| `orders_failed` | integer | Commandes en échec |
+| `revenue_cents` | bigint | Chiffre d'affaires des commandes **confirmées**, en centimes |
+| `updated_at` | timestamptz | Dernière mise à jour de la ligne |
+
+Une minute encore ouverte est **mise à jour** au fil des commandes, et ses chiffres sont définitifs 2 minutes après sa fin (watermark).
+Exemple : `SELECT * FROM analytics.sales_per_minute WHERE window_start > now() - interval '1 hour' ORDER BY window_start;`
+
+### `analytics.quarantine_events` : événements rejetés
+
+| Colonne | Sens |
+|---|---|
+| `topic`, `kafka_partition`, `kafka_offset` | Position du message dans Kafka (clé) |
+| `reason` | Raison du rejet |
+| `raw_value` | Message brut, tel que reçu |
+| `received_at` | Date du rejet |
+
+### Exactly-once
+Spark **remplace** la ligne d'une minute par son total à jour (`INSERT ... ON CONFLICT DO UPDATE`), au lieu d'y ajouter des chiffres. Un lot rejoué après une panne réécrit donc les mêmes valeurs.
+
+### Lancer et tester
+- Spark démarre avec la plateforme (`docker compose up -d`). Pour suivre son activité : `docker compose logs -f spark-streaming | grep suivi`
+- Générateur de test : `docker compose run --rm event-generator --mode normal|duplicates|late|invalid --count N`
