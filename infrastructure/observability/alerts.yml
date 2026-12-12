@@ -1,0 +1,108 @@
+groups:
+  - name: remarket-observability
+    rules:
+      - alert: ObservabilityTargetDown
+        expr: up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Prometheus target {{ $labels.job }} is unavailable"
+          description: "Target {{ $labels.instance }} has not responded to scrapes for 2 minutes."
+
+      - alert: ApiServerErrorRateHigh
+        expr: |
+          (
+            sum by (service) (rate(http_server_errors_total[5m]))
+            /
+            clamp_min(sum by (service) (rate(http_server_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP 5xx ratio is above 5% for {{ $labels.service }}"
+          description: "The service has returned more than 5% 5xx responses for 5 minutes."
+
+      - alert: ApiP95LatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (service, le) (rate(http_server_request_duration_seconds_bucket[5m]))
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP p95 latency is above 1 second for {{ $labels.service }}"
+          description: "The p95 request duration exceeded the configured threshold."
+
+      - alert: SpringApiServerErrorRateHigh
+        expr: |
+          (
+            sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            /
+            clamp_min(sum by (application) (rate(http_server_requests_seconds_count[5m])), 0.001)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP 5xx ratio is above 5% for {{ $labels.application }}"
+          description: "The Spring service has returned more than 5% 5xx responses for 5 minutes."
+
+      - alert: SpringApiP95LatencyHigh
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (application, le) (rate(http_server_requests_seconds_bucket[5m]))
+          ) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "HTTP p95 latency is above 1 second for {{ $labels.application }}"
+          description: "The Spring service p95 request duration exceeded the configured threshold."
+
+      - alert: KafkaConsumerLagHigh
+        expr: remarket_stream_kafka_lag_messages > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Kafka lag is high for Spark query {{ $labels.query }}"
+          description: "The query is more than 1000 offsets behind latest for 5 minutes."
+
+      - alert: SparkStreamingBatchStalled
+        expr: time() - remarket_stream_last_batch_timestamp_seconds > 120
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Spark query {{ $labels.query }} has not completed a batch recently"
+          description: "No completed batch has been observed for more than 2 minutes."
+
+      - alert: SparkProcessRestarted
+        expr: changes(process_start_time_seconds{job="spark-streaming"}[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Spark restarted during the last 10 minutes"
+          description: "Inspect Spark logs and confirm checkpoint recovery."
+
+      - alert: DataLakeOutboxBacklogHigh
+        expr: remarket_datalake_outbox_pending_events > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Data Lake order-event backlog is high"
+          description: "More than 1000 events have remained pending for 10 minutes."
+
+      - alert: DataLakeWorkerRestarted
+        expr: changes(process_start_time_seconds{job="data-lake"}[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "The Data Lake worker restarted during the last 10 minutes"
+          description: "Inspect worker logs and validate the latest successful ingestion."

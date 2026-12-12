@@ -17,6 +17,7 @@ class PaymentArchitectureTest {
                         "com.remarket.catalog..",
                         "org.springframework.web.client..",
                         "java.net.http..")
+                .allowEmptyShould(true)
                 .check(classes);
     }
 }

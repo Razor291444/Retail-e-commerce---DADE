@@ -14,6 +14,11 @@ LOG = logging.getLogger("remarket.messaging")
 EVENT_EXCHANGE = "remarket.events"
 DEAD_LETTER_EXCHANGE = "remarket.dead"
 ALLOWED_OUTBOX_TABLES = {"orders.outbox", "inventory.outbox", "payments.outbox"}
+ALLOWED_KAFKA_OUTBOX_TABLES = {
+    "orders.kafka_outbox",
+    "inventory.kafka_outbox",
+    "analytics.clickstream_outbox",
+}
 MAX_PROCESSING_ATTEMPTS = 5
 
 
@@ -151,17 +156,9 @@ class EventRuntime:
                 )
                 dead_queue = f"{self.queue_name}.dead"
                 channel.queue_declare(queue=dead_queue, durable=True)
-                channel.queue_bind(
-                    exchange=DEAD_LETTER_EXCHANGE,
-                    queue=dead_queue,
-                    routing_key=self.queue_name,
-                )
+                channel.queue_bind(exchange=DEAD_LETTER_EXCHANGE, queue=dead_queue, routing_key=self.queue_name)
                 for routing_key in self.routing_keys:
-                    channel.queue_bind(
-                        exchange=EVENT_EXCHANGE,
-                        queue=self.queue_name,
-                        routing_key=routing_key,
-                    )
+                    channel.queue_bind(exchange=EVENT_EXCHANGE, queue=self.queue_name, routing_key=routing_key)
                 channel.basic_qos(prefetch_count=1)
                 channel.confirm_delivery()
 
@@ -174,9 +171,7 @@ class EventRuntime:
                     try:
                         event = json.loads(body)
                         if not isinstance(event, dict) or not {
-                            "event_id",
-                            "event_type",
-                            "payload",
+                            "event_id", "event_type", "payload"
                         }.issubset(event):
                             raise ValueError("Invalid event envelope")
                     except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
@@ -192,28 +187,13 @@ class EventRuntime:
                             attempt = int(headers.get("remarket-retry-count", 0))
                         except (TypeError, ValueError):
                             LOG.exception("Invalid retry count in %s; dead-lettering", self.queue_name)
-                            consumer_channel.basic_nack(
-                                delivery_tag=method.delivery_tag,
-                                requeue=False,
-                            )
+                            consumer_channel.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
                             return
-
                         if attempt >= MAX_PROCESSING_ATTEMPTS - 1:
-                            LOG.exception(
-                                "Event processing exhausted retries in %s; dead-lettering",
-                                self.queue_name,
-                            )
-                            consumer_channel.basic_nack(
-                                delivery_tag=method.delivery_tag,
-                                requeue=False,
-                            )
+                            LOG.exception("Event processing exhausted retries in %s; dead-lettering", self.queue_name)
+                            consumer_channel.basic_nack(delivery_tag=method.delivery_tag, requeue=False)
                             return
-
-                        LOG.exception(
-                            "Event processing failed in %s; scheduling retry %s",
-                            self.queue_name,
-                            attempt + 1,
-                        )
+                        LOG.exception("Event processing failed in %s; scheduling retry %s", self.queue_name, attempt + 1)
                         time.sleep(min(2**attempt, 8))
                         headers["remarket-retry-count"] = attempt + 1
                         try:
@@ -232,14 +212,8 @@ class EventRuntime:
                             if confirmed is False:
                                 raise RuntimeError("RabbitMQ rejected a scheduled retry")
                         except Exception:
-                            LOG.exception(
-                                "Could not schedule retry in %s; requeueing original event",
-                                self.queue_name,
-                            )
-                            consumer_channel.basic_nack(
-                                delivery_tag=method.delivery_tag,
-                                requeue=True,
-                            )
+                            LOG.exception("Could not schedule retry in %s; requeueing original event", self.queue_name)
+                            consumer_channel.basic_nack(delivery_tag=method.delivery_tag, requeue=True)
                         else:
                             consumer_channel.basic_ack(delivery_tag=method.delivery_tag)
                     else:
@@ -259,3 +233,103 @@ class EventRuntime:
                 self.consumer_channel = None
                 if connection and connection.is_open:
                     connection.close()
+
+
+class KafkaOutboxRuntime:
+    def __init__(
+        self,
+        database_url: str,
+        bootstrap_servers: str,
+        outbox_table: str,
+        source: str,
+    ) -> None:
+        if outbox_table not in ALLOWED_KAFKA_OUTBOX_TABLES:
+            raise ValueError(f"Unsupported Kafka outbox table: {outbox_table}")
+        self.database_url = database_url
+        self.bootstrap_servers = bootstrap_servers
+        self.outbox_table = outbox_table
+        self.source = source
+        self.stop_event = threading.Event()
+        self.publisher_thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self.publisher_thread and self.publisher_thread.is_alive():
+            return
+        self.stop_event.clear()
+        self.publisher_thread = threading.Thread(
+            target=self._publish_loop,
+            name=f"{self.source}-kafka-outbox",
+            daemon=True,
+        )
+        self.publisher_thread.start()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        if self.publisher_thread and self.publisher_thread.is_alive():
+            self.publisher_thread.join(timeout=10)
+
+    def _publish_loop(self) -> None:
+        from confluent_kafka import Producer
+
+        producer = Producer({
+            "bootstrap.servers": self.bootstrap_servers,
+            "acks": "all",
+            "enable.idempotence": True,
+            "message.timeout.ms": 10000,
+        })
+        while not self.stop_event.is_set():
+            try:
+                with psycopg.connect(self.database_url) as database:
+                    events = database.execute(
+                        f"""
+                        SELECT event_id, topic, message_key, event_type, payload, occurred_at
+                        FROM {self.outbox_table}
+                        WHERE published_at IS NULL
+                        ORDER BY occurred_at, event_id
+                        LIMIT 100
+                        """
+                    ).fetchall()
+                if not events:
+                    self.stop_event.wait(1)
+                    continue
+
+                for event_id, topic, message_key, event_type, payload, occurred_at in events:
+                    delivery_errors: list[str] = []
+
+                    def on_delivery(error: Any, _message: Any) -> None:
+                        if error is not None:
+                            delivery_errors.append(str(error))
+
+                    envelope = {
+                        "event_id": str(event_id),
+                        "event_type": event_type,
+                        "event_version": 1,
+                        "occurred_at": occurred_at.isoformat(),
+                        "source": self.source,
+                        "payload": payload,
+                    }
+                    producer.produce(
+                        topic,
+                        key=message_key.encode("utf-8"),
+                        value=json.dumps(envelope, default=str).encode("utf-8"),
+                        on_delivery=on_delivery,
+                    )
+                    pending = producer.flush(10)
+                    if pending or delivery_errors:
+                        raise RuntimeError(
+                            f"Kafka delivery failed for event {event_id}: "
+                            f"{delivery_errors or f'{pending} message(s) pending'}"
+                        )
+                    with psycopg.connect(self.database_url) as database:
+                        database.execute(
+                            f"""
+                            UPDATE {self.outbox_table}
+                            SET published_at=now()
+                            WHERE event_id=%s AND published_at IS NULL
+                            """,
+                            (event_id,),
+                        )
+            except Exception:
+                LOG.exception("Kafka outbox publisher failed for %s", self.outbox_table)
+                self.stop_event.wait(2)
+        producer.flush(10)

@@ -37,6 +37,7 @@ class FakeConnection:
                 "warehouse_id": warehouse_id,
                 "quantity": quantity,
                 "reserved_quantity": reserved,
+                "reorder_threshold": 2,
             }
             for warehouse_id, quantity, reserved in stock_rows
         ]
@@ -57,6 +58,27 @@ class FakeConnection:
             return FakeResult([(1,)])
 
         if query.lstrip().startswith("SELECT reserved_quantity FROM inventory.stock"):
+            return FakeResult([])
+
+        if query.lstrip().startswith("SELECT quantity,reserved_quantity,reorder_threshold"):
+            product_id, warehouse_id = params
+            row = next(
+                (
+                    stock for stock in self.stock_rows
+                    if stock["product_id"] == product_id
+                    and stock["warehouse_id"] == warehouse_id
+                ),
+                None,
+            )
+            return FakeResult(
+                [(
+                    row["quantity"],
+                    row["reserved_quantity"],
+                    row["reorder_threshold"],
+                )] if row else []
+            )
+
+        if query.lstrip().startswith("INSERT INTO inventory.kafka_outbox"):
             return FakeResult([])
 
         if query.lstrip().startswith("INSERT INTO inventory.stock"):

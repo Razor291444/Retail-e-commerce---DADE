@@ -3,8 +3,8 @@ import { Platform } from "react-native";
 export function resolveGatewayUrl(): string {
   const override = process.env.EXPO_PUBLIC_API_GATEWAY_URL;
   if (override) return override;
-  if (Platform.OS === "android") return "http://10.0.2.2:8080";
-  return "http://localhost:8080";
+  if (Platform.OS === "android") return "http://10.0.2.2";
+  return "http://localhost";
 }
 
 export const environment = {

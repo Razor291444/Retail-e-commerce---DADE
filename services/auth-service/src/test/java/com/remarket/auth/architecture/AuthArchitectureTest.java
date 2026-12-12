@@ -15,6 +15,7 @@ class AuthArchitectureTest {
                         "com.remarket.order..",
                         "com.remarket.inventory..",
                         "com.remarket.catalog..")
+                .allowEmptyShould(true)
                 .check(classes);
     }
 

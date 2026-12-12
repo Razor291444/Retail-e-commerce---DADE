@@ -10,6 +10,7 @@ from fastapi import FastAPI, Header, HTTPException, Path, Response
 from pydantic import BaseModel, Field
 
 from common.messaging import EventRuntime
+from common.observability import configure_observability
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://remarket:remarket@localhost:5432/remarket")
 RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://remarket:change_me@localhost:5672/%2F")
@@ -123,6 +124,7 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="ReMarket Payments", lifespan=lifespan)
+configure_observability(app, "payment-service")
 
 
 @app.get("/health")

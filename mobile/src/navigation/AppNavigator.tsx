@@ -5,7 +5,7 @@ import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import type { AuthStackParamList, MainTabsParamList, RootStackParamList } from "./types";
 import { LoginScreen, OtpVerifyScreen } from "../screens/AuthScreens";
 import { CatalogScreen } from "../screens/CatalogScreen";
-import { QrScanScreen, CartScreen, OrdersListScreen, ProductDetailScreen, CheckoutScreen, OrderTrackingScreen } from "../screens/MoreScreens";
+import { QrScanScreen, CartScreen, OrdersListScreen, AlertsScreen, ProductDetailScreen, CheckoutScreen, OrderTrackingScreen } from "../screens/MoreScreens";
 import { useAuth } from "../store/AuthContext";
 import { theme } from "../theme/tokens";
 
@@ -14,7 +14,7 @@ const Tabs = createBottomTabNavigator<MainTabsParamList>();
 const Root = createNativeStackNavigator<RootStackParamList>();
 
 function MainTabs() {
-  return <Tabs.Navigator screenOptions={{ headerStyle: { backgroundColor: theme.headerDark }, headerTintColor: "#FFF", tabBarActiveTintColor: theme.accent }}><Tabs.Screen name="Catalog" component={CatalogScreen} options={{ title: "Catalogue" }} /><Tabs.Screen name="Scan" component={QrScanScreen} options={{ title: "Scanner" }} /><Tabs.Screen name="Cart" component={CartScreen} options={{ title: "Panier" }} /><Tabs.Screen name="Orders" component={OrdersListScreen} options={{ title: "Commandes" }} /></Tabs.Navigator>;
+  return <Tabs.Navigator screenOptions={{ headerStyle: { backgroundColor: theme.headerDark }, headerTintColor: "#FFF", tabBarActiveTintColor: theme.accent }}><Tabs.Screen name="Catalog" component={CatalogScreen} options={{ title: "Catalogue" }} /><Tabs.Screen name="Scan" component={QrScanScreen} options={{ title: "Scanner" }} /><Tabs.Screen name="Cart" component={CartScreen} options={{ title: "Panier" }} /><Tabs.Screen name="Orders" component={OrdersListScreen} options={{ title: "Commandes" }} /><Tabs.Screen name="Alerts" component={AlertsScreen} options={{ title: "Alertes" }} /></Tabs.Navigator>;
 }
 export function AppNavigator() {
   const { tokenPair } = useAuth();

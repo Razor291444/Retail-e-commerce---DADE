@@ -7,6 +7,7 @@ export type MainTabsParamList = {
   Scan: undefined;
   Cart: undefined;
   Orders: undefined;
+  Alerts: undefined;
 };
 export type RootStackParamList = {
   MainTabs: undefined;
