@@ -15,12 +15,14 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.graphql.ExecutionGraphQlService;
 import org.springframework.graphql.test.tester.ExecutionGraphQlServiceTester;
 import org.springframework.graphql.test.tester.GraphQlTester;
+import com.market.catalog.entity.OutboxEventEntity;
+import java.util.List;
 
 /**
  * Teste le parcours complet : requête GraphQL -> controller -> service -> MongoDB (réel, dans Docker).
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest
+@SpringBootTest(properties = "catalog.outbox.relay-enabled=false")
 class ProductGraphQlIntegrationTest {
 
     private static final String CREATE = """
@@ -45,6 +47,7 @@ class ProductGraphQlIntegrationTest {
         // Base vide à chaque test, avec les index de mongo_init.js utiles aux tests
         mongo.dropCollection("catalog");
         mongo.dropCollection("counters");
+        mongo.dropCollection("outbox");
         MongoCollection<Document> catalog = mongo.createCollection("catalog");
         catalog.createIndex(Indexes.ascending("barcode"), new IndexOptions().unique(true));
         catalog.createIndex(Indexes.text("name"));
@@ -141,5 +144,31 @@ class ProductGraphQlIntegrationTest {
                 .execute()
                 .path("products.totalCount").entity(Integer.class).isEqualTo(1)
                 .path("products.items[0].name").entity(String.class).isEqualTo("Chocolat au lait");
+    }
+
+        @Test
+    void eachBusinessChangeWritesItsEvent() {
+        Integer id = create("1234567890123", "Beurre 250 g", 300);
+        graphQl.document("mutation { updateProduct(productId: " + id + ", input: { priceCents: 350 }) { priceCents } }")
+                .execute().path("updateProduct.priceCents").entity(Integer.class).isEqualTo(350);
+        graphQl.document("mutation { archiveProduct(productId: " + id + ") { status } }")
+                .execute().path("archiveProduct.status").entity(String.class).isEqualTo("INACTIVE");
+
+        List<OutboxEventEntity> events = mongo.findAll(OutboxEventEntity.class);
+
+        // création + modification du prix (2 événements) + archivage
+        assertThat(events).extracting(OutboxEventEntity::getEventType).containsExactlyInAnyOrder(
+                "product_created", "product_updated", "product_price_updated", "product_updated");
+        // tous conformes au contrat, avec product_id comme clé, en attente d'envoi
+        assertThat(events).allSatisfy(e -> {
+            assertThat(e.getTopic()).isEqualTo("catalog-events");
+            assertThat(e.getPartitionKey()).isEqualTo(String.valueOf(id));
+            assertThat(e.getPublishedAt()).isNull();
+            assertThat(e.getPayload()).contains("\"event_version\": 1", "\"source\": \"catalog-service\"");
+        });
+        // l'ancien et le nouveau prix sont transmis
+        assertThat(events).filteredOn(e -> e.getEventType().equals("product_price_updated"))
+                .singleElement().extracting(OutboxEventEntity::getPayload).asString()
+                .contains("\"old_price_cents\": 300", "\"new_price_cents\": 350");
     }
 }

@@ -13,6 +13,10 @@ spring:
       path: /v1/graphql   # API versionnée, comme exigé
     graphiql:
       enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+    producer:
+      acks: all            # confirmé seulement si copié sur 2 brokers minimum
 
 server:
   port: 8000              # docker-compose expose 8082 -> 8000
@@ -22,3 +26,8 @@ management:
     web:
       exposure:
         include: health,info,prometheus
+
+catalog:
+  outbox:
+    topic: catalog-events
+    poll-interval-ms: 1000
