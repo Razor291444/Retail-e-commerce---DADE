@@ -9,10 +9,14 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, Field, model_validator
 
-from common.messaging import EventRuntime
+from common.messaging import EventRuntime, KafkaOutboxRuntime
+from common.observability import configure_observability
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://remarket:remarket@localhost:5432/remarket")
 RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://remarket:change_me@localhost:5672/%2F")
+KAFKA_BOOTSTRAP_SERVERS = os.getenv(
+    "KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"
+)
 
 
 class CreateStockRequest(BaseModel):
@@ -77,6 +81,31 @@ def _insert_outbox(conn: psycopg.Connection, event_type: str, order_id: int, pay
         VALUES ('order',%s,%s,%s::jsonb)
         """,
         (str(order_id), event_type, json.dumps(payload)),
+    )
+
+
+def _insert_stock_kafka_event(
+    conn: psycopg.Connection,
+    product_id: int,
+    warehouse_id: int,
+    quantity: int,
+    reserved_quantity: int,
+    reorder_threshold: int,
+) -> None:
+    payload = {
+        "product_id": product_id,
+        "warehouse_id": warehouse_id,
+        "quantity": quantity,
+        "reserved_quantity": reserved_quantity,
+        "available_quantity": quantity - reserved_quantity,
+        "reorder_threshold": reorder_threshold,
+    }
+    conn.execute(
+        """
+        INSERT INTO inventory.kafka_outbox(topic,message_key,event_type,payload)
+        VALUES ('inventory-events',%s,'stock_updated',%s::jsonb)
+        """,
+        (str(warehouse_id), json.dumps(payload)),
     )
 
 
@@ -158,6 +187,21 @@ def _reserve_for_order(
             """,
             (quantity, product_id, warehouse_id),
         )
+        current_stock = conn.execute(
+            """
+            SELECT quantity,reserved_quantity,reorder_threshold
+            FROM inventory.stock WHERE product_id=%s AND warehouse_id=%s
+            """,
+            (product_id, warehouse_id),
+        ).fetchone()
+        _insert_stock_kafka_event(
+            conn,
+            product_id,
+            warehouse_id,
+            current_stock[0],
+            current_stock[1],
+            current_stock[2],
+        )
         conn.execute(
             """
             INSERT INTO inventory.reservations(order_id,product_id,warehouse_id,quantity)
@@ -202,6 +246,21 @@ def _release_order_reservations(conn: psycopg.Connection, order_id: int, confirm
                 (quantity, product_id, warehouse_id),
             )
             status = "RELEASED"
+        current_stock = conn.execute(
+            """
+            SELECT quantity,reserved_quantity,reorder_threshold
+            FROM inventory.stock WHERE product_id=%s AND warehouse_id=%s
+            """,
+            (product_id, warehouse_id),
+        ).fetchone()
+        _insert_stock_kafka_event(
+            conn,
+            product_id,
+            warehouse_id,
+            current_stock[0],
+            current_stock[1],
+            current_stock[2],
+        )
         conn.execute(
             """
             UPDATE inventory.reservations SET status=%s,updated_at=now()
@@ -260,18 +319,27 @@ event_runtime = EventRuntime(
     routing_keys=("order.created", "order.cancelled", "payment.succeeded", "payment.failed"),
     handler=_handle_inventory_event,
 )
+kafka_runtime = KafkaOutboxRuntime(
+    database_url=DATABASE_URL,
+    bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+    outbox_table="inventory.kafka_outbox",
+    source="inventory-service",
+)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     event_runtime.start()
+    kafka_runtime.start()
     try:
         yield
     finally:
+        kafka_runtime.stop()
         event_runtime.stop()
 
 
 app = FastAPI(title="ReMarket Inventory", lifespan=lifespan)
+configure_observability(app, "inventory-service")
 
 
 @app.get("/health")
@@ -393,6 +461,14 @@ def _upsert_stock(
                 """,
                 (product_id, warehouse_id, quantity, reorder_threshold),
             ).fetchone()
+        _insert_stock_kafka_event(
+            conn,
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+        )
         conn.commit()
     return _stock_dict(row)
 
@@ -447,6 +523,14 @@ def patch_stock_location(
             """,
             (quantity, threshold, product_id, warehouse_id),
         ).fetchone()
+        _insert_stock_kafka_event(
+            conn,
+            row[0],
+            row[1],
+            row[2],
+            row[3],
+            row[4],
+        )
         conn.commit()
     return _stock_dict(row)
 

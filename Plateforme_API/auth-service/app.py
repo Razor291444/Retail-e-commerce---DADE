@@ -6,7 +6,10 @@ import psycopg
 from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, EmailStr, Field
 
+from common.observability import configure_observability
+
 app = FastAPI(title="ReMarket Auth")
+configure_observability(app, "auth-service")
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://remarket:remarket@localhost:5432/remarket")
 JWT_SECRET = os.getenv("JWT_SECRET", "change-me-in-production")
 

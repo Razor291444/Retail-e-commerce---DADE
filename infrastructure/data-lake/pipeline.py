@@ -14,6 +14,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from opentelemetry.sdk.trace.sampling import ParentBased, TraceIdRatioBased
+from prometheus_client import Counter, Gauge, Histogram, start_http_server
 from psycopg.rows import dict_row
 from pymongo import MongoClient
 from transformations import (
@@ -27,6 +34,56 @@ from transformations import (
 )
 
 LOG = logging.getLogger("remarket.data_lake")
+TRACER = trace.get_tracer("remarket.data_lake")
+INGESTION_RUNS = Counter(
+    "remarket_datalake_ingestion_runs_total",
+    "Completed Data Lake ingestion runs.",
+    ("dataset", "mode", "status"),
+)
+INGESTION_ROWS = Counter(
+    "remarket_datalake_rows_written_total",
+    "Rows successfully written to the Data Lake.",
+    ("dataset", "mode"),
+)
+INGESTION_DURATION = Histogram(
+    "remarket_datalake_ingestion_duration_seconds",
+    "Data Lake ingestion run duration.",
+    ("dataset", "mode"),
+)
+OUTBOX_PENDING = Gauge(
+    "remarket_datalake_outbox_pending_events",
+    "Order events waiting to be ingested into the Data Lake.",
+)
+PIPELINE_FAILURES = Counter(
+    "remarket_datalake_pipeline_failures_total",
+    "Data Lake worker cycles that failed.",
+)
+LAST_SUCCESS = Gauge(
+    "remarket_datalake_last_success_timestamp_seconds",
+    "Unix timestamp of the last successful ingestion run.",
+    ("dataset",),
+)
+
+
+class JsonLogFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        span_context = trace.get_current_span().get_span_context()
+        entry = {
+            "timestamp": datetime.fromtimestamp(record.created, timezone.utc).isoformat(),
+            "level": record.levelname,
+            "service": "data-lake",
+            "logger": record.name,
+            "message": record.getMessage(),
+            "trace_id": f"{span_context.trace_id:032x}" if span_context.is_valid else None,
+            "span_id": f"{span_context.span_id:016x}" if span_context.is_valid else None,
+        }
+        for field in ("dataset", "mode", "rows", "bucket", "metrics_port"):
+            value = getattr(record, field, None)
+            if value is not None:
+                entry[field] = value
+        if record.exc_info:
+            entry["exception"] = self.formatException(record.exc_info)
+        return json.dumps(entry, ensure_ascii=False, default=str)
 DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://remarket:remarket@postgres:5432/remarket"
 )
@@ -237,6 +294,7 @@ def record_run(
     error_message: str | None = None,
     run_id: uuid.UUID | None = None,
 ) -> None:
+    completed_at = datetime.now(timezone.utc)
     with psycopg.connect(DATABASE_URL) as conn:
         conn.execute(
             """
@@ -257,6 +315,13 @@ def record_run(
                 error_message,
             ),
         )
+    INGESTION_RUNS.labels(dataset, mode, status.lower()).inc()
+    if status == "SUCCEEDED":
+        INGESTION_ROWS.labels(dataset, mode).inc(row_count)
+        LAST_SUCCESS.labels(dataset).set(completed_at.timestamp())
+    INGESTION_DURATION.labels(dataset, mode).observe(
+        max(0, (completed_at - started_at).total_seconds())
+    )
 
 
 def load_postgres_batch(writer: LakeWriter) -> None:
@@ -384,6 +449,10 @@ def stream_order_events(writer: LakeWriter) -> int:
             )
             .fetchall()
         )
+        pending_count = conn.execute(
+            "SELECT count(*) FROM orders.lake_outbox WHERE processed_at IS NULL"
+        ).fetchone()[0]
+        OUTBOX_PENDING.set(pending_count)
 
     if not events:
         return 0
@@ -441,20 +510,56 @@ def stream_order_events(writer: LakeWriter) -> int:
 
 
 def run() -> None:
-    logging.basicConfig(
-        level=os.getenv("LOG_LEVEL", "INFO"),
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    root = logging.getLogger()
+    if not root.handlers:
+        root.addHandler(logging.StreamHandler())
+    for handler in root.handlers:
+        handler.setFormatter(JsonLogFormatter())
+    root.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
+    sample_rate = float(os.getenv("OTEL_TRACES_SAMPLER_ARG", "0.1"))
+    if not 0 <= sample_rate <= 1:
+        raise ValueError("OTEL_TRACES_SAMPLER_ARG must be between 0 and 1")
+    provider = TracerProvider(
+        resource=Resource.create({"service.name": "data-lake"}),
+        sampler=ParentBased(TraceIdRatioBased(sample_rate)),
     )
+    provider.add_span_processor(
+        BatchSpanProcessor(
+            OTLPSpanExporter(
+                endpoint=os.getenv(
+                    "OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317"
+                ),
+                insecure=True,
+            )
+        )
+    )
+    trace.set_tracer_provider(provider)
+    metrics_port = int(os.getenv("PROMETHEUS_PORT", "9101"))
+    start_http_server(metrics_port, addr="0.0.0.0")
     initialize_catalog()
     writer = LakeWriter()
-    LOG.info("Datalake prêt: bucket=%s endpoint=%s", S3_BUCKET, S3_ENDPOINT)
+    LOG.info(
+        "Data Lake worker ready",
+        extra={"bucket": S3_BUCKET, "endpoint": S3_ENDPOINT, "metrics_port": metrics_port},
+    )
     next_batch_at = 0.0
     while True:
         now = time.monotonic()
-        if now >= next_batch_at:
-            load_postgres_batch(writer)
-            next_batch_at = time.monotonic() + BATCH_INTERVAL_SECONDS
-        stream_order_events(writer)
+        with TRACER.start_as_current_span("datalake.worker_cycle"):
+            try:
+                if now >= next_batch_at:
+                    with TRACER.start_as_current_span("datalake.batch_ingestion"):
+                        load_postgres_batch(writer)
+                    next_batch_at = time.monotonic() + BATCH_INTERVAL_SECONDS
+                with TRACER.start_as_current_span(
+                    "datalake.streaming_ingestion"
+                ) as stream_span:
+                    processed = stream_order_events(writer)
+                    stream_span.set_attribute("datalake.events.count", processed)
+            except Exception:
+                PIPELINE_FAILURES.inc()
+                LOG.exception("Data Lake worker cycle failed")
+                raise
         time.sleep(STREAM_POLL_SECONDS)
 
 

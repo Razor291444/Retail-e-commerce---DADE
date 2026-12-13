@@ -6,6 +6,8 @@ applique un watermark de 2 minutes et agrège par fenêtre d'1 minute.
 Sorties PostgreSQL : analytics.sales_per_minute et analytics.quarantine_events.
 """
 import os
+import logging
+import time
 from datetime import timezone
 
 import psycopg
@@ -13,12 +15,31 @@ from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 from pyspark.sql.types import IntegerType, LongType, StringType, StructField, StructType
 
+from alert_processor import start_alert_stream
+from stream_metrics import (
+    STREAM_BATCH_DURATION,
+    STREAM_CHECKPOINT_RECOVERED,
+    STREAM_EVENTS,
+    STREAM_LAG,
+    STREAM_LAST_BATCH,
+    STREAM_QUERY_FAILURES,
+    STREAM_QUARANTINED,
+    STREAM_WATERMARK_DROPPED,
+    configure_json_logging,
+    configure_tracing,
+    start_metrics_server,
+    trace_batch,
+)
+
 KAFKA = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 DB_URL = os.environ["ANALYTICS_DATABASE_URL"]
 CHECKPOINTS = os.environ.get("CHECKPOINT_DIR", "/checkpoints")
 TOPIC = "orders-events"
 WATERMARK = "2 minutes"   # règle du contrat : au-delà, l'événement n'est pas compté
 WINDOW = "1 minute"
+LOG = logging.getLogger("remarket.spark_stream")
+_LAST_BATCH_IDS = {}
+_SEEN_QUERIES = set()
 
 # Enveloppe du contrat. Le payload est lu comme du texte puis analysé à part,
 # pour savoir précisément ce qui est invalide.
@@ -82,6 +103,7 @@ def utc(dt):
     return dt.replace(tzinfo=timezone.utc)
 
 
+@trace_batch("sales.persist_batch")
 def write_sales(batch, batch_id):
     rows = batch.collect()
     if not rows:
@@ -90,9 +112,10 @@ def write_sales(batch, batch_id):
         conn.cursor().executemany(UPSERT_SALES, [
             (utc(r.window_start), utc(r.window_end), r.orders_created,
              r.orders_confirmed, r.orders_failed, r.revenue_cents) for r in rows])
-    print(f"[ventes] lot {batch_id} : {len(rows)} minute(s) mise(s) à jour", flush=True)
+    LOG.info("sales batch persisted", extra={"batch_id": batch_id, "rows": len(rows)})
 
 
+@trace_batch("sales.quarantine_batch")
 def write_quarantine(batch, batch_id):
     rows = batch.collect()
     if not rows:
@@ -100,7 +123,8 @@ def write_quarantine(batch, batch_id):
     with psycopg.connect(DB_URL) as conn:
         conn.cursor().executemany(INSERT_QUARANTINE, [
             (r.topic, r.partition, r.offset, r.reason, r.json) for r in rows])
-    print(f"[quarantaine] lot {batch_id} : {len(rows)} événement(s) rejeté(s)", flush=True)
+    STREAM_QUARANTINED.labels("sales").inc(len(rows))
+    LOG.warning("sales events quarantined", extra={"batch_id": batch_id, "rows": len(rows)})
 
 
 def log_progress(spark):
@@ -110,14 +134,39 @@ def log_progress(spark):
         if not p:
             continue
         lag = (p["sources"][0].get("metrics") or {}).get("maxOffsetsBehindLatest")
-        dropped = sum(op.get("numRowsDroppedByWatermark", 0)
-                      for prog in q.recentProgress for op in prog.get("stateOperators", []))
+        query_name = q.name or "unnamed"
+        if lag is not None:
+            STREAM_LAG.labels(query_name).set(float(lag))
+        batch_id = int(p.get("batchId", -1))
+        if batch_id >= 0 and _LAST_BATCH_IDS.get(query_name) != batch_id:
+            _LAST_BATCH_IDS[query_name] = batch_id
+            STREAM_EVENTS.labels(query_name).inc(int(p.get("numInputRows", 0)))
+            duration_ms = p.get("durationMs", {}).get("triggerExecution")
+            if duration_ms is not None:
+                STREAM_BATCH_DURATION.labels(query_name).observe(float(duration_ms) / 1000)
+            dropped = sum(
+                int(op.get("numRowsDroppedByWatermark", 0))
+                for op in p.get("stateOperators", [])
+            )
+            if dropped:
+                STREAM_WATERMARK_DROPPED.labels(query_name).inc(dropped)
+            STREAM_LAST_BATCH.labels(query_name).set(time.time())
+            if query_name not in _SEEN_QUERIES:
+                STREAM_CHECKPOINT_RECOVERED.labels(query_name).set(int(batch_id > 0))
+                _SEEN_QUERIES.add(query_name)
         watermark = p.get("eventTime", {}).get("watermark")
-        print(f"[suivi] {q.name} : lag={lag} message(s), ignorés car en retard (lots récents)={dropped}, watermark={watermark}",
-              flush=True)
+        LOG.info(
+            "stream progress",
+            extra={"query": query_name, "batch_id": batch_id, "lag": lag, "watermark": watermark},
+        )
 
 
 def main():
+    configure_json_logging()
+    configure_tracing()
+    metrics_port = int(os.environ.get("PROMETHEUS_PORT", "9100"))
+    start_metrics_server(metrics_port)
+    LOG.info("stream metrics endpoint started", extra={"port": metrics_port})
     spark = (SparkSession.builder.appName("market-sales-stream")
              .config("spark.sql.session.timeZone", "UTC")
              .config("spark.sql.shuffle.partitions", "3")   # 3 au lieu de 200 : on a 3 partitions Kafka
@@ -182,8 +231,25 @@ def main():
      .option("checkpointLocation", f"{CHECKPOINTS}/quarantine")
      .trigger(processingTime="10 seconds").start())
 
-    while not spark.streams.awaitAnyTermination(10):
+    start_alert_stream(spark)
+
+    queries = list(spark.streams.active)
+    while True:
+        terminated = spark.streams.awaitAnyTermination(10)
         log_progress(spark)
+        if terminated:
+            for query in queries:
+                if not query.isActive:
+                    error = query.exception()
+                    STREAM_QUERY_FAILURES.labels(query.name or "unnamed").inc()
+                    LOG.error(
+                        "stream query terminated",
+                        extra={
+                            "query": query.name or "unnamed",
+                            "error": str(error) if error else "terminated unexpectedly",
+                        },
+                    )
+            raise RuntimeError("A Spark Structured Streaming query terminated")
 
 
 if __name__ == "__main__":

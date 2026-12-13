@@ -83,15 +83,23 @@ def on_delivery(err, msg):
         print(f"ERREUR d'envoi : {err}")
 
 
-def send(producer: Producer, key: int, value) -> None:
+def send(producer: Producer, key: int, value, topic: str = TOPIC) -> None:
     data = value if isinstance(value, bytes) else json.dumps(value).encode()
-    producer.produce(TOPIC, key=str(key).encode(), value=data, on_delivery=on_delivery)
+    producer.produce(topic, key=str(key).encode(), value=data, on_delivery=on_delivery)
     producer.poll(0)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--mode", choices=["normal", "duplicates", "late", "invalid"], default="normal")
+    parser.add_argument(
+        "--mode",
+        choices=[
+            "normal", "duplicates", "late", "invalid", "stock-low",
+            "stock-low-duplicate", "stock-healthy", "payment-failed",
+            "order-spike", "cart-add",
+        ],
+        default="normal",
+    )
     parser.add_argument("--count", type=int, default=20, help="nombre de commandes")
     parser.add_argument("--interval", type=float, default=0.5, help="secondes entre deux commandes")
     args = parser.parse_args()
@@ -105,12 +113,81 @@ def main() -> None:
     expected = {"orders_created": 0, "orders_confirmed": 0, "orders_failed": 0,
                 "revenue_cents": 0, "invalid_events": 0}
     base_id = int(time.time()) * 1000
+    spike_timestamp = iso_time()
 
-    for i in range(args.count):
+    alert_modes = {
+        "stock-low",
+        "stock-low-duplicate",
+        "stock-healthy",
+        "payment-failed",
+        "order-spike",
+        "cart-add",
+    }
+    for i in range(args.count if args.mode in {"normal", "duplicates", "late", "invalid", "order-spike"} else 1):
         order_id = base_id + i
         if args.mode == "invalid":
             send(producer, order_id, invalid_event(order_id, i))
             expected["invalid_events"] += 1
+        elif args.mode in alert_modes:
+            now = spike_timestamp if args.mode == "order-spike" else iso_time()
+            if args.mode in {"stock-low", "stock-low-duplicate", "stock-healthy"}:
+                available = 2 if args.mode != "stock-healthy" else 6
+                product_id = 1_000_000_000 + base_id % 1_000_000_000
+                event = {
+                    "event_id": str(uuid.uuid4()),
+                    "event_type": "stock_updated",
+                    "event_version": 1,
+                    "occurred_at": now,
+                    "source": "event-generator",
+                    "payload": {
+                        "product_id": product_id,
+                        "warehouse_id": 1,
+                        "quantity": available,
+                        "reserved_quantity": 0,
+                        "available_quantity": available,
+                        "reorder_threshold": 5,
+                    },
+                }
+                copies = 2 if args.mode == "stock-low-duplicate" else 1
+                for _ in range(copies):
+                    send(producer, product_id, event, "inventory-events")
+                print(f"Événement {args.mode} envoyé pour product_id={product_id}")
+            elif args.mode == "payment-failed":
+                event = {
+                    "event_id": str(uuid.uuid4()),
+                    "event_type": "payment_failed",
+                    "event_version": 1,
+                    "occurred_at": now,
+                    "source": "event-generator",
+                    "payload": {
+                        "payment_id": str(uuid.uuid4()),
+                        "order_id": order_id,
+                        "failure_reason": "controlled demo failure",
+                        "amount_cents": 2500,
+                    },
+                }
+                send(producer, order_id, event, "payments-events")
+            elif args.mode == "order-spike":
+                event = {
+                    "event_id": str(uuid.uuid4()),
+                    "event_type": "order_created",
+                    "event_version": 1,
+                    "occurred_at": now,
+                    "source": "event-generator",
+                    "payload": {"order_id": order_id, "total_cents": 2500, "currency": "EUR"},
+                }
+                send(producer, order_id, event, "orders-events")
+                expected["orders_created"] += 1
+            else:
+                event = {
+                    "event_id": str(uuid.uuid4()),
+                    "event_type": "cart_item_added",
+                    "event_version": 1,
+                    "occurred_at": now,
+                    "source": "event-generator",
+                    "payload": {"session_id": f"demo-session-{base_id}", "product_id": 42},
+                }
+                send(producer, base_id, event, "clickstream-events")
         else:
             minutes_ago = 5 if args.mode == "late" else 0
             events, total, confirmed = new_order(order_id, minutes_ago)

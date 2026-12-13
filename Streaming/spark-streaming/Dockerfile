@@ -10,6 +10,7 @@ ADD --chmod=644 https://repo1.maven.org/maven2/org/apache/commons/commons-pool2/
 COPY requirements.txt /app/requirements.txt
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY sales_stream.py /app/sales_stream.py
+COPY alert_processor.py alert_rules.py stream_metrics.py /app/
 RUN mkdir -p /checkpoints && chown spark:spark /checkpoints
 
 USER spark

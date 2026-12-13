@@ -10,13 +10,17 @@ import psycopg
 from fastapi import FastAPI, Header, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field, model_validator
 
-from common.messaging import EventRuntime
+from common.messaging import EventRuntime, KafkaOutboxRuntime
+from common.observability import configure_observability
 
 DATABASE_URL = os.getenv(
     "DATABASE_URL", "postgresql://remarket:remarket@localhost:5432/remarket"
 )
 RABBITMQ_URL = os.getenv(
     "RABBITMQ_URL", "amqp://remarket:change_me@localhost:5672/%2F"
+)
+KAFKA_BOOTSTRAP_SERVERS = os.getenv(
+    "KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"
 )
 MAX_INTEGER = 2_147_483_647
 MAX_BIGINT = 9_223_372_036_854_775_807
@@ -81,6 +85,20 @@ def _insert_lake_event(
     )
 
 
+def _insert_kafka_event(
+    conn: psycopg.Connection,
+    event_type: str,
+    payload: dict[str, Any],
+) -> None:
+    conn.execute(
+        """
+        INSERT INTO orders.kafka_outbox(topic,message_key,event_type,payload)
+        VALUES ('orders-events',%s,%s,%s::jsonb)
+        """,
+        (str(payload["order_id"]), event_type, json.dumps(payload)),
+    )
+
+
 def _serialize_order(row: tuple[Any, ...]) -> dict[str, Any]:
     return dict(zip(("id", "customer_id", "status", "total_cents", "created_at"), row))
 
@@ -139,6 +157,16 @@ def _handle_saga_event(event: dict[str, Any]) -> None:
             order_data["status"] = "CANCELLED"
             order_data["reason"] = payload.get("reason", "INSUFFICIENT_STOCK")
             _insert_lake_event(conn, "order.cancelled", order_data)
+            _insert_kafka_event(
+                conn,
+                "order_failed",
+                {
+                    "order_id": order_id,
+                    "reason": order_data["reason"],
+                    "total_cents": order[3],
+                    "currency": "EUR",
+                },
+            )
             _insert_outbox(conn, "order.cancelled", {"order_id": order_id})
         elif event_type == "payment.succeeded" and order[2] == "PAYMENT_PENDING":
             conn.execute(
@@ -147,6 +175,11 @@ def _handle_saga_event(event: dict[str, Any]) -> None:
             )
             order_data["status"] = "PAID"
             _insert_lake_event(conn, "order.paid", order_data)
+            _insert_kafka_event(
+                conn,
+                "order_confirmed",
+                {"order_id": order_id, "total_cents": order[3], "currency": "EUR"},
+            )
         elif event_type == "payment.failed" and order[2] == "PAYMENT_PENDING":
             conn.execute(
                 "UPDATE orders.orders SET status='PAYMENT_FAILED',updated_at=now() WHERE id=%s",
@@ -155,6 +188,16 @@ def _handle_saga_event(event: dict[str, Any]) -> None:
             order_data["status"] = "PAYMENT_FAILED"
             order_data["reason"] = payload.get("reason", "PAYMENT_FAILED")
             _insert_lake_event(conn, "order.payment_failed", order_data)
+            _insert_kafka_event(
+                conn,
+                "order_failed",
+                {
+                    "order_id": order_id,
+                    "reason": order_data["reason"],
+                    "total_cents": order[3],
+                    "currency": "EUR",
+                },
+            )
         conn.commit()
 
 
@@ -171,18 +214,27 @@ event_runtime = EventRuntime(
     ),
     handler=_handle_saga_event,
 )
+kafka_runtime = KafkaOutboxRuntime(
+    database_url=DATABASE_URL,
+    bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
+    outbox_table="orders.kafka_outbox",
+    source="order-service",
+)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     event_runtime.start()
+    kafka_runtime.start()
     try:
         yield
     finally:
+        kafka_runtime.stop()
         event_runtime.stop()
 
 
 app = FastAPI(title="ReMarket Orders", lifespan=lifespan)
+configure_observability(app, "order-service")
 
 
 @app.get("/health")
@@ -291,6 +343,23 @@ def create_order(
         }
         _insert_outbox(conn, "order.created", order_payload)
         _insert_lake_event(conn, "order.created", order_payload)
+        _insert_kafka_event(
+            conn,
+            "order_created",
+            {
+                "order_id": order[0],
+                "total_cents": order[3],
+                "currency": "EUR",
+                "items": [
+                    {
+                        "product_id": item["product_id"],
+                        "quantity": item["quantity"],
+                        "unit_price_cents": item["unit_price_cents"],
+                    }
+                    for item in items
+                ],
+            },
+        )
         conn.execute(
             """
             UPDATE orders.idempotency_keys
@@ -403,6 +472,11 @@ def _cancel_order(order_id: int) -> tuple[Any, ...]:
         payload = {**_serialize_order(updated), "order_id": updated[0]}
         _insert_outbox(conn, "order.cancelled", {"order_id": order_id})
         _insert_lake_event(conn, "order.cancelled", payload)
+        _insert_kafka_event(
+            conn,
+            "order_cancelled",
+            {"order_id": order_id, "reason": "CUSTOMER_CANCELLED"},
+        )
         conn.commit()
         return updated
 

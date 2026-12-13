@@ -73,6 +73,9 @@ class FakeConnection:
             self.outbox_events.append(params[1])
             return FakeResult()
 
+        if query.startswith("INSERT INTO orders.kafka_outbox"):
+            return FakeResult()
+
         if query.startswith("INSERT INTO orders.lake_outbox"):
             return FakeResult()
 
