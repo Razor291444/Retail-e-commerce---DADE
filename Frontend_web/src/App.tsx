@@ -5,7 +5,14 @@ import { OrdersPage } from './pages/OrdersPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { LogisticsPage } from './pages/LogisticsPage';
 import { ObservabilityPage } from './pages/ObservabilityPage';
-import { httpClient } from './api/httpClient';
+import { Button } from './components/common/Button';
+import { TextField } from './components/common/TextField';
+import {
+  clearAuthTokens,
+  getStoredAccessToken,
+  httpClient,
+  storeAuthTokens,
+} from './api/httpClient';
 
 interface JwtClaims {
   sub?: string;
@@ -37,9 +44,9 @@ function readHashRoute(): WebRoute {
 }
 
 export function App() {
-  const [route, setRoute] = useState<WebRoute>(readHashRoute);
+  const [route, setRoute] = useState<WebRoute>(readLocationRoute);
   const [token, setToken] = useState<string | null>(() =>
-    localStorage.getItem('access_token')
+    getStoredAccessToken()
   );
   const [authMode, setAuthMode] = useState<'password' | 'otp'>('password');
   const [email, setEmail] = useState('admin@market.test');
@@ -51,18 +58,38 @@ export function App() {
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
-    const onHashChange = () => setRoute(readHashRoute());
-    window.addEventListener('hashchange', onHashChange);
-    return () => window.removeEventListener('hashchange', onHashChange);
+    const onLocationChange = () => setRoute(readLocationRoute());
+    const onSessionExpired = () => {
+      setToken(null);
+      setAuthError('Session expirée ou jeton invalide (HTTP 401).');
+    };
+    window.addEventListener('hashchange', onLocationChange);
+    window.addEventListener('popstate', onLocationChange);
+    window.addEventListener('remarket:session-expired', onSessionExpired);
+    return () => {
+      window.removeEventListener('hashchange', onLocationChange);
+      window.removeEventListener('popstate', onLocationChange);
+      window.removeEventListener('remarket:session-expired', onSessionExpired);
+    };
   }, []);
 
   const navigate = (next: WebRoute) => {
-    window.location.hash = `#/${next}`;
+    window.history.pushState(null, '', `/${next}`);
     setRoute(next);
   };
 
   const claims = parseJwt(token);
   const primaryRole: UserRole | null = claims?.roles?.[0] ?? null;
+  const allowedRoles: Record<WebRoute, UserRole[]> = {
+    dashboard: ['admin', 'catalog_manager', 'analyst', 'logistics'],
+    orders: ['admin', 'analyst', 'logistics'],
+    catalog: ['admin', 'catalog_manager', 'analyst', 'logistics'],
+    logistics: ['admin', 'analyst', 'logistics'],
+    observability: ['admin', 'analyst'],
+  };
+  const hasRouteAccess =
+    !!claims?.roles?.some((role) => allowedRoles[route].includes(role)) &&
+    (!claims.exp || claims.exp * 1000 > Date.now());
 
   const handlePasswordLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -73,10 +100,7 @@ export function App() {
         access_token: string;
         refresh_token?: string;
       }>('/auth/login', { email, password });
-      localStorage.setItem('access_token', res.access_token);
-      if (res.refresh_token) {
-        localStorage.setItem('refresh_token', res.refresh_token);
-      }
+      storeAuthTokens(res.access_token, res.refresh_token);
       setToken(res.access_token);
     } catch (err: any) {
       setAuthError(
@@ -117,10 +141,7 @@ export function App() {
         access_token: string;
         refresh_token?: string;
       }>('/auth/otp/verify', { phone_number: phone, code: otpCode });
-      localStorage.setItem('access_token', res.access_token);
-      if (res.refresh_token) {
-        localStorage.setItem('refresh_token', res.refresh_token);
-      }
+      storeAuthTokens(res.access_token, res.refresh_token);
       setToken(res.access_token);
     } catch (err: any) {
       setAuthError(
@@ -134,32 +155,47 @@ export function App() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('access_token');
-    localStorage.removeItem('refresh_token');
+    const refreshToken =
+      localStorage.getItem('remarket.refresh_token') ??
+      localStorage.getItem('refresh_token');
+    if (refreshToken) {
+      void httpClient
+        .post('/auth/logout', { refresh_token: refreshToken })
+        .catch(() => undefined);
+    }
+    clearAuthTokens();
     setToken(null);
   };
 
   if (!token) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#F7F6F3] p-4">
-        <div className="w-full max-w-md rounded-2xl border border-[#E2E4E9] bg-white p-6 shadow-sm">
-          <div className="mb-4 flex items-center justify-between">
-            <h1 className="text-xl font-semibold text-[#1A1D23]">
-              Market Back-Office
-            </h1>
-            <span className="rounded-full bg-[#DBEAFE] px-2.5 py-0.5 font-mono text-xs font-semibold text-[#1D4ED8]">
+      <div className="auth-shell flex min-h-screen items-center justify-center p-4">
+        <div className="w-full max-w-md rounded-2xl border border-[#E7EAF0] bg-white p-6 shadow-raised sm:p-8">
+          <div className="mb-7 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <span className="grid h-11 w-11 place-items-center rounded-2xl bg-blue-600 text-lg font-bold text-white shadow-lg shadow-blue-200">
+                M
+              </span>
+              <div>
+                <h1 className="text-lg font-semibold tracking-tight text-[#172033]">
+                  Market
+                </h1>
+                <p className="text-xs text-[#667085]">Espace opérations</p>
+              </div>
+            </div>
+            <span className="rounded-full bg-[#EEF4FF] px-2.5 py-1 font-mono text-[10px] font-semibold text-[#2459C4]">
               JWT RS256
             </span>
           </div>
 
-          <div className="mb-4 grid grid-cols-2 gap-2 rounded-lg bg-[#F3F4F6] p-1">
+          <div className="mb-5 grid grid-cols-2 gap-1.5 rounded-xl bg-[#F2F4F7] p-1">
             <button
               type="button"
               onClick={() => setAuthMode('password')}
               className={`rounded-md py-1.5 text-xs font-semibold ${
                 authMode === 'password'
-                  ? 'bg-white text-[#1A1D23] shadow-xs'
-                  : 'text-[#6B7280]'
+                  ? 'bg-white text-[#172033] shadow-sm'
+                  : 'text-[#667085] hover:text-[#344054]'
               }`}
             >
               Mot de passe
@@ -178,84 +214,74 @@ export function App() {
           </div>
 
           {authError && (
-            <div className="mb-4 rounded-lg border border-[#FECACA] bg-[#FEF2F2] p-3 text-xs text-[#991B1B]">
+            <div className="mb-4 rounded-xl border border-[#FECACA] bg-[#FEF2F2] p-3.5 text-xs leading-relaxed text-[#991B1B]">
               {authError}
             </div>
           )}
 
           {authMode === 'password' ? (
             <form onSubmit={handlePasswordLogin} className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#374151]">
-                  Email professionnel
-                </label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full rounded-lg border border-[#D1D5DB] px-3 py-2 text-sm"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#374151]">
-                  Mot de passe
-                </label>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-lg border border-[#D1D5DB] px-3 py-2 text-sm"
-                />
-              </div>
-              <button
+              <TextField
+                type="email"
+                label="Email professionnel"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+              />
+              <TextField
+                type="password"
+                label="Mot de passe"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+              <Button
                 type="submit"
                 disabled={authLoading}
-                className="w-full rounded-lg bg-[#2563EB] py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8] disabled:opacity-50"
+                loading={authLoading}
+                className="w-full"
               >
-                {authLoading ? 'Connexion...' : 'Se connecter (POST /v1/auth/login)'}
-              </button>
+                Se connecter (POST /v1/auth/login)
+              </Button>
             </form>
           ) : (
             <div className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-[#374151]">
-                  Numéro mobile
-                </label>
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  className="w-full rounded-lg border border-[#D1D5DB] px-3 py-2 font-mono text-sm"
-                />
-              </div>
-              <button
+              <TextField
+                type="tel"
+                label="Numéro mobile"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="font-mono"
+              />
+              <Button
                 type="button"
                 disabled={authLoading}
                 onClick={handleRequestOtp}
-                className="w-full rounded-lg border border-[#2563EB] bg-white py-2 text-xs font-semibold text-[#2563EB]"
+                variant="secondary"
+                className="w-full"
               >
                 Envoyer code SMS (POST /v1/auth/otp/request)
-              </button>
+              </Button>
               {otpSent && (
                 <form onSubmit={handleVerifyOtp} className="space-y-3 pt-2">
-                  <input
+                  <TextField
                     type="text"
+                    label="Code SMS à 6 chiffres"
                     maxLength={6}
                     inputMode="numeric"
                     placeholder="Code à 6 chiffres"
                     value={otpCode}
                     onChange={(e) => setOtpCode(e.target.value)}
-                    className="w-full rounded-lg border border-[#D1D5DB] px-3 py-2 text-center font-mono text-lg tracking-widest"
+                    className="text-center font-mono text-lg tracking-widest"
                   />
-                  <button
+                  <Button
                     type="submit"
                     disabled={authLoading}
-                    className="w-full rounded-lg bg-[#2563EB] py-2.5 text-sm font-semibold text-white"
+                    loading={authLoading}
+                    className="w-full"
                   >
                     Vérifier le code OTP
-                  </button>
+                  </Button>
                 </form>
               )}
             </div>
@@ -273,13 +299,51 @@ export function App() {
       userSub={claims?.sub ?? null}
       onLogout={handleLogout}
     >
-      {route === 'dashboard' && <DashboardPage />}
-      {route === 'orders' && <OrdersPage userRole={primaryRole} />}
-      {route === 'catalog' && <CatalogPage userRole={primaryRole} />}
-      {route === 'logistics' && <LogisticsPage userRole={primaryRole} />}
-      {route === 'observability' && <ObservabilityPage />}
+      {!hasRouteAccess ? (
+        <section
+          className="surface mx-auto max-w-2xl p-6"
+          role="alert"
+          aria-labelledby="access-denied-title"
+        >
+          <p className="font-mono text-xs font-semibold uppercase tracking-wide text-danger">
+            HTTP 403
+          </p>
+          <h1 id="access-denied-title" className="mt-2 text-xl font-semibold text-ink">
+            Accès non autorisé
+          </h1>
+          <p className="mt-2 text-sm leading-relaxed text-muted">
+            Votre session est expirée ou le rôle associé au compte ne permet pas
+            d’ouvrir cette page. Connectez-vous avec un compte autorisé ou
+            choisissez une page disponible dans la navigation.
+          </p>
+        </section>
+      ) : (
+        <>
+          {route === 'dashboard' && <DashboardPage />}
+          {route === 'orders' && <OrdersPage userRole={primaryRole} />}
+          {route === 'catalog' && <CatalogPage userRole={primaryRole} />}
+          {route === 'logistics' && <LogisticsPage userRole={primaryRole} />}
+          {route === 'observability' && <ObservabilityPage />}
+        </>
+      )}
     </AppShell>
   );
+}
+
+function readLocationRoute(): WebRoute {
+  const hashRoute = readHashRoute();
+  const rawPath = window.location.pathname
+    .replace(/^\/+|\/+$/g, '')
+    .toLowerCase();
+  const valid: WebRoute[] = [
+    'dashboard',
+    'orders',
+    'catalog',
+    'logistics',
+    'observability',
+  ];
+  if (valid.includes(rawPath as WebRoute)) return rawPath as WebRoute;
+  return hashRoute;
 }
 
 export default App;

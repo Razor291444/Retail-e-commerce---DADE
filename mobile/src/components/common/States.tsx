@@ -1,8 +1,9 @@
 import React from "react";
-import { ActivityIndicator, StyleSheet, Text, TouchableOpacity, View } from "react-native";
+import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { theme } from "../../theme/tokens";
 import type { ApiErrorShape } from "../../types/models";
 import { mapApiError } from "../../utils/errors";
+import { Button } from "./Button";
 
 export function LoadingState({ label = "Chargement…" }: { label?: string }) {
   return <View style={styles.center} accessibilityLiveRegion="polite"><View style={styles.skeletonRow}><View style={styles.skeleton} /><View style={styles.skeleton} /></View><Text style={styles.muted}>{label}</Text></View>;
@@ -11,7 +12,7 @@ export function CatalogSkeleton() { return <View>{[0, 1, 2, 3].map((item) => <Vi
 export function ProductDetailSkeleton() { return <View>{[0, 1, 2].map((item) => <View key={item} style={[styles.catalogSkeleton, item === 0 && { height: 180 }]} />)}</View>; }
 export function OrderTrackingSkeleton() { return <View>{[0, 1, 2, 3].map((item) => <View key={item} style={styles.timelineSkeleton} />)}</View>; }
 export function SubmitButton({ label, loading, onPress, disabled }: { label: string; loading?: boolean; onPress: () => void; disabled?: boolean }) {
-  return <TouchableOpacity style={[styles.button, (loading || disabled) && styles.buttonDisabled]} disabled={loading || disabled} onPress={onPress} accessibilityRole="button">{loading ? <ActivityIndicator color="#FFF" /> : <Text style={styles.buttonText}>{label}</Text>}</TouchableOpacity>;
+  return <Button label={label} loading={loading} onPress={onPress} disabled={disabled} />;
 }
 export function ErrorState({ error, onRetry, onLogin }: { error: ApiErrorShape | Error | null; onRetry?: () => void; onLogin?: () => void }) {
   if (!error) return null;
@@ -38,9 +39,6 @@ const styles = StyleSheet.create({
   muted: { color: theme.muted, marginTop: 12 },
   catalogSkeleton: { height: 100, marginVertical: 6, borderRadius: theme.radius.md, backgroundColor: theme.line },
   timelineSkeleton: { height: 56, marginVertical: 6, borderRadius: theme.radius.md, backgroundColor: theme.line },
-  button: { height: 48, borderRadius: theme.radius.md, backgroundColor: theme.accent, alignItems: "center", justifyContent: "center" },
-  buttonDisabled: { opacity: 0.55 },
-  buttonText: { color: "#FFF", fontWeight: "700" },
   error: { margin: 12, borderRadius: theme.radius.md, backgroundColor: theme.badBg, padding: 14 },
   errorTitle: { color: theme.bad, fontWeight: "700" },
   link: { color: theme.accent, fontWeight: "700", marginTop: 10, textAlign: "center" },

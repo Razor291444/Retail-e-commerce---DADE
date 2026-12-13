@@ -1,4 +1,7 @@
 import React from 'react';
+import { PageHeader } from './PageHeader';
+import { StatusBadge } from './StatusBadge';
+import { Surface } from './Surface';
 
 export interface PlaceholderMetric {
   label: string;
@@ -19,45 +22,48 @@ export const PagePlaceholder: React.FC<PagePlaceholderProps> = ({
   title,
   subtitle,
   endpointContract,
-  statusLabel = 'En attente du service backend',
+  statusLabel = 'API non disponible',
   metrics = [],
   children,
-}) => {
-  return (
-    <section className="space-y-4">
-      <header className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[#E2E4E9] bg-white p-5">
-        <div>
-          <h1 className="text-xl font-semibold text-[#1A1D23]">{title}</h1>
-          <p className="mt-1 text-sm text-[#6B7280]">{subtitle}</p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="rounded-full bg-[#FEF3C7] px-3 py-1 text-xs font-semibold text-[#B45309]">
-            {statusLabel}
-          </span>
-          <code className="rounded-md bg-[#F3F4F6] px-2.5 py-1 font-mono text-xs text-[#374151]">
-            {endpointContract}
-          </code>
-        </div>
-      </header>
+}) => (
+  <section className="space-y-5">
+    <Surface>
+      <PageHeader
+        title={title}
+        eyebrow="Centre de pilotage"
+        description={subtitle}
+        actions={
+          <>
+            <StatusBadge status={statusLabel} />
+            <code className="rounded-lg bg-neutral-soft px-3 py-2 font-mono text-[11px] text-neutral">
+              {endpointContract}
+            </code>
+          </>
+        }
+      />
+    </Surface>
 
-      {metrics.length > 0 && (
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          {metrics.map((metric) => (
-            <div
-              key={metric.label}
-              className="rounded-xl border border-[#E2E4E9] bg-white p-4"
-            >
-              <div className="text-xs text-[#6B7280]">{metric.label}</div>
-              <div className="mt-1 font-mono text-2xl font-semibold text-[#1A1D23]">
-                {metric.value}
+    {metrics.length > 0 && (
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {metrics.map((metric, index) => (
+          <article key={metric.label} className="surface metric-card p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="text-xs font-medium text-muted">
+                {metric.label}
               </div>
-              <div className="mt-1 text-xs text-[#6B7280]">{metric.hint}</div>
+              <span className="grid h-8 w-8 place-items-center rounded-xl bg-brand-soft text-xs font-semibold text-brand">
+                {['01', '02', '03', '04'][index % 4]}
+              </span>
             </div>
-          ))}
-        </div>
-      )}
+            <div className="mt-3 font-mono text-3xl font-semibold tracking-tight text-subtle">
+              {metric.value}
+            </div>
+            <div className="mt-1 text-[11px] text-subtle">{metric.hint}</div>
+          </article>
+        ))}
+      </div>
+    )}
 
-      {children}
-    </section>
-  );
-};
+    {children}
+  </section>
+);

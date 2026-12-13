@@ -21,14 +21,18 @@ export async function graphqlRequest<T>(
 
   if (response.errors?.length) {
     const error = response.errors[0];
-    throw new ApiError(
-      error.message,
-      error.extensions?.code === "FORBIDDEN" ? 403 : 400,
-      error.extensions?.code,
-    );
+    const code = error.extensions?.code;
+    const status =
+      code === "FORBIDDEN" ? 403 : code === "CONFLICT" ? 409 : 400;
+    throw new ApiError(error.message, status, code);
   }
   if (!response.data) {
     throw new ApiError("La réponse GraphQL ne contient aucune donnée.", 502);
   }
   return response.data;
 }
+
+export const graphqlClient = {
+  request: graphqlRequest,
+};
+

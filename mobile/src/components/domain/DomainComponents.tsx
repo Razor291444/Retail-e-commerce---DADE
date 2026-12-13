@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from "react-native";
 import { theme } from "../../theme/tokens";
 import { formatCentsToEur } from "../../utils/format";
 import type { Nutrition100g, SagaStatus, TerroirTier } from "../../types/models";
+import { StatusBadge } from "../common/StatusBadge";
 
 export function NutriScoreBadge({ score }: { score?: string }) {
   const value = (score || "—").toUpperCase();
@@ -19,12 +20,7 @@ export function NutritionTable100g({ nutrition, allergens }: { nutrition?: Nutri
   ].map(([label, value]) => <View style={styles.row} key={label}><Text style={styles.muted}>{label}</Text><Text>{value}</Text></View>)}</View>;
 }
 export function StatusPill({ status }: { status: SagaStatus }) {
-  const bad = status === "PAYMENT_FAILED";
-  const preparing = status === "PENDING" || status === "PREPARING";
-  const delivered = status === "DELIVERED" || status === "PAID";
-  const background = bad ? theme.badBg : preparing ? theme.infoBg : delivered ? theme.okBg : theme.greyBg;
-  const color = bad ? theme.bad : preparing ? theme.info : delivered ? theme.okText : theme.grey;
-  return <View style={[styles.pill, { backgroundColor: background }]}><Text style={[styles.pillText, { color }]}>{status}</Text></View>;
+  return <StatusBadge status={status} />;
 }
 export function TerroirB2bTierCard({ producer, department, harvestDate, tiers }: { producer: string; department: string; harvestDate: string; tiers: TerroirTier[] }) {
   return <View style={styles.terroir}><Text style={styles.heading}>TerroirDirect · {producer}</Text><Text style={styles.muted}>{department} · récolté le {harvestDate}</Text>{tiers.map((tier) => <Text key={tier.quantityCases} style={styles.tier}>{tier.quantityCases} caisse(s) : {formatCentsToEur(tier.unitPriceCents)} / caisse</Text>)}</View>;
@@ -40,8 +36,6 @@ const styles = StyleSheet.create({
   heading: { fontWeight: "700", color: theme.ink, marginBottom: 6 },
   row: { flexDirection: "row", justifyContent: "space-between", borderBottomWidth: 1, borderBottomColor: theme.line, paddingVertical: 8 },
   muted: { color: theme.muted },
-  pill: { borderRadius: 12, paddingHorizontal: 8, paddingVertical: 4 },
-  pillText: { fontSize: 11, fontWeight: "700" },
   terroir: { backgroundColor: theme.okBg, borderRadius: theme.radius.md, padding: 12, marginVertical: 8 },
   tier: { marginTop: 4, fontFamily: theme.fontMono },
   timelineRow: { flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 10, borderLeftWidth: 2, borderLeftColor: theme.line, marginLeft: 8, paddingLeft: 16 },

@@ -1,354 +1,192 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from "react";
 import {
-  Pressable,
+  Image,
   SafeAreaView,
   ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
-} from 'react-native';
-import { graphqlClient } from '../../api/graphqlClient';
-import { useCartStore } from '../../store/cartStore';
-import { MobileProduct } from './CatalogScreen';
+} from "react-native";
+import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import { graphqlRequest } from "../../api/graphqlClient";
+import { Button } from "../../components/common/Button";
+import { Card } from "../../components/common/Card";
+import { ErrorState, LoadingState } from "../../components/common/States";
+import { StatusBadge } from "../../components/common/StatusBadge";
+import { useCart } from "../../store/CartContext";
+import { theme } from "../../theme/tokens";
+import type { Product } from "../../types/models";
+import { formatCentsToEur } from "../../utils/format";
+import type { RootStackParamList } from "../../navigation/types";
 
-const BY_BARCODE_QUERY = `
-  query ProductByBarcode($barcode: String!) {
-    productByBarcode(barcode: $barcode) {
+type CatalogProduct = {
+  productId: number;
+  barcode: string | null;
+  name: string;
+  brand: string | null;
+  category: string | null;
+  imageUrl: string | null;
+  price: number;
+  quantity: number;
+  status: "active" | "inactive";
+};
+
+const PRODUCT_QUERY = `
+  query ProductDetail($productId: Int!) {
+    product(productId: $productId) {
       productId
       barcode
       name
+      brand
       category
-      priceCents
-      nutriscore
-      allergens
-      nutrition100g {
-        energyKcal
-        fatG
-        saturatedFatG
-        carbsG
-        sugarsG
-        proteinsG
-        saltG
-      }
-      terroirB2b {
-        isB2bLocal
-        producerName
-        tiers {
-          minQty
-          unitPriceCents
-        }
-      }
+      imageUrl
+      price
+      quantity
+      status
     }
   }
 `;
 
-const formatEur = (cents: number) =>
-  (cents / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+type Props = NativeStackScreenProps<RootStackParamList, "ProductDetail">;
 
-export const ProductDetailScreen: React.FC<{ route: any; navigation: any }> = ({
-  route,
-  navigation,
-}) => {
-  const addItem = useCartStore((s) => s.addItem);
-  const [product, setProduct] = useState<MobileProduct | null>(
-    route?.params?.product ?? null
-  );
-  const [scanBarcode, setScanBarcode] = useState(
-    route?.params?.product?.barcode ?? ''
-  );
-  const [qty, setQty] = useState(1);
-  const [scanError, setScanError] = useState<string | null>(null);
+export function ProductDetailScreen({ route }: Props) {
+  const cart = useCart();
+  const [product, setProduct] = useState<Product | null>(null);
+  const [quantity, setQuantity] = useState<number | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [brand, setBrand] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<Error | null>(null);
 
-  const handleLookupBarcode = async () => {
-    if (!scanBarcode.trim()) return;
-    setScanError(null);
-    try {
-      const data = await graphqlClient.request<{
-        productByBarcode: MobileProduct | null;
-      }>(BY_BARCODE_QUERY, { barcode: scanBarcode.trim() });
-      if (!data.productByBarcode) {
-        setScanError(`Aucun produit trouvé pour le code EAN ${scanBarcode}.`);
-      } else {
-        setProduct(data.productByBarcode);
-      }
-    } catch (err: any) {
-      setScanError(err?.message || 'Erreur lors de la lecture GraphQL.');
-    }
-  };
-
-  const grades: ('A' | 'B' | 'C' | 'D' | 'E')[] = ['A', 'B', 'C', 'D', 'E'];
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    void graphqlRequest<{ product: CatalogProduct | null }>(PRODUCT_QUERY, {
+      productId: route.params.productId,
+    })
+      .then(({ product: result }) => {
+        if (!active) return;
+        if (!result) {
+          setError(new Error("Produit introuvable dans le catalogue."));
+          return;
+        }
+        setProduct({
+          productId: result.productId,
+          barcode: result.barcode ?? "",
+          name: result.name,
+          category: result.category ?? "",
+          priceCents: Math.round(result.price * 100),
+          status: result.status,
+        });
+        setQuantity(result.quantity);
+        setImageUrl(result.imageUrl);
+        setBrand(result.brand);
+      })
+      .catch((cause: unknown) => {
+        if (active) {
+          setError(
+            cause instanceof Error
+              ? cause
+              : new Error("Impossible de charger le produit."),
+          );
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [route.params.productId]);
 
   return (
     <SafeAreaView style={styles.safe}>
-      <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
-        <View style={styles.scanCard}>
-          <Text style={styles.scanTitle}>
-            Scan QR / Code-barres Open Food Facts
-          </Text>
-          <View style={styles.scanRow}>
-            <TextInput
-              placeholder="Saisir EAN (ex: 3250391128401)"
-              placeholderTextColor="#9CA3AF"
-              value={scanBarcode}
-              onChangeText={setScanBarcode}
-              style={styles.scanInput}
-            />
-            <Pressable onPress={handleLookupBarcode} style={styles.scanBtn}>
-              <Text style={styles.scanBtnText}>Scanner</Text>
-            </Pressable>
-          </View>
-          {scanError && <Text style={styles.scanErr}>{scanError}</Text>}
-        </View>
-
-        {product && (
+      <ScrollView contentContainerStyle={styles.content}>
+        {loading ? <LoadingState label="Chargement du produit…" /> : null}
+        {!loading && error ? <ErrorState error={error} /> : null}
+        {!loading && !error && product ? (
           <>
-            <View style={styles.card}>
-              <Text style={styles.ean}>EAN {product.barcode}</Text>
+            <Card>
+              {imageUrl ? (
+                <Image
+                  source={{ uri: imageUrl }}
+                  style={styles.image}
+                  resizeMode="contain"
+                  accessibilityLabel={`Image de ${product.name}`}
+                />
+              ) : null}
+              <View style={styles.topRow}>
+                <Text style={styles.eyebrow}>
+                  {product.category || "Catégorie non renseignée"}
+                </Text>
+                <StatusBadge status={product.status} />
+              </View>
               <Text style={styles.name}>{product.name}</Text>
-              <Text style={styles.price}>{formatEur(product.priceCents)}</Text>
-
-              <Text style={styles.sectionLabel}>NUTRI-SCORE</Text>
-              <View style={styles.nutriRow}>
-                {grades.map((g) => {
-                  const active = (product.nutriscore ?? 'C') === g;
-                  return (
-                    <View
-                      key={g}
-                      style={[
-                        styles.nutriCell,
-                        active && styles.nutriCellActive,
-                      ]}
-                    >
-                      <Text
-                        style={[
-                          styles.nutriText,
-                          active && styles.nutriTextActive,
-                        ]}
-                      >
-                        {g}
-                      </Text>
-                    </View>
-                  );
-                })}
-              </View>
-            </View>
-
-            <View style={styles.allergenCard}>
-              <Text style={styles.allergenTitle}>Alerte Allergènes</Text>
-              <Text style={styles.allergenText}>
-                {product.allergens && product.allergens.length > 0
-                  ? product.allergens.join(', ')
-                  : 'Aucun allergène majeur déclaré'}
+              {brand ? <Text style={styles.brand}>{brand}</Text> : null}
+              <Text style={styles.price}>
+                {formatCentsToEur(product.priceCents)}
               </Text>
-            </View>
-
-            <View style={styles.card}>
-              <Text style={styles.sectionLabel}>
-                Valeurs nutritionnelles pour 100 g
-              </Text>
-              <View style={styles.nutRow}>
-                <Text style={styles.nutKey}>Énergie</Text>
-                <Text style={styles.nutVal}>
-                  {product.nutrition100g?.energyKcal ?? 0} kcal
+              <View style={styles.metadata}>
+                <Text style={styles.metadataLabel}>Code-barres</Text>
+                <Text style={styles.metadataValue}>
+                  {product.barcode || "Non renseigné"}
                 </Text>
               </View>
-              <View style={styles.nutRow}>
-                <Text style={styles.nutKey}>Matières grasses (saturés)</Text>
-                <Text style={styles.nutVal}>
-                  {product.nutrition100g?.fatG ?? 0} g (
-                  {product.nutrition100g?.saturatedFatG ?? 0} g)
-                </Text>
+              <View style={styles.metadata}>
+                <Text style={styles.metadataLabel}>Quantité catalogue</Text>
+                <Text style={styles.metadataValue}>{quantity ?? "—"}</Text>
               </View>
-              <View style={styles.nutRow}>
-                <Text style={styles.nutKey}>Glucides (sucres)</Text>
-                <Text style={styles.nutVal}>
-                  {product.nutrition100g?.carbsG ?? 0} g (
-                  {product.nutrition100g?.sugarsG ?? 0} g)
-                </Text>
-              </View>
-              <View style={styles.nutRow}>
-                <Text style={styles.nutKey}>Protéines / Sel</Text>
-                <Text style={styles.nutVal}>
-                  {product.nutrition100g?.proteinsG ?? 0} g /{' '}
-                  {product.nutrition100g?.saltG ?? 0} g
-                </Text>
-              </View>
-            </View>
-
-            {product.terroirB2b?.isB2bLocal && (
-              <View style={styles.b2bCard}>
-                <Text style={styles.b2bTitle}>
-                  Tarifs dégressifs TerroirDirect B2B (
-                  {product.terroirB2b.producerName})
-                </Text>
-                <View style={styles.tierRow}>
-                  {(product.terroirB2b.tiers ?? []).map((t) => (
-                    <View key={t.minQty} style={styles.tierBox}>
-                      <Text style={styles.tierMin}>{t.minQty}+ unités</Text>
-                      <Text style={styles.tierPrice}>
-                        {formatEur(t.unitPriceCents)}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              </View>
-            )}
+            </Card>
+            {product.status === "active" ? (
+              <Button
+                label="Ajouter au panier"
+                onPress={() => cart.add(product)}
+              />
+            ) : null}
           </>
-        )}
+        ) : null}
       </ScrollView>
-
-      {product && (
-        <View style={styles.footer}>
-          <View style={styles.stepper}>
-            <Pressable
-              onPress={() => setQty((q) => Math.max(1, q - 1))}
-              style={styles.stepBtn}
-            >
-              <Text style={styles.stepTxt}>-</Text>
-            </Pressable>
-            <Text style={styles.qtyTxt}>{qty}</Text>
-            <Pressable
-              onPress={() => setQty((q) => q + 1)}
-              style={styles.stepBtn}
-            >
-              <Text style={styles.stepTxt}>+</Text>
-            </Pressable>
-          </View>
-          <Pressable
-            onPress={() => {
-              addItem({
-                productId: product.productId,
-                name: product.name,
-                unitPriceCents: product.priceCents,
-                quantity: qty,
-              });
-              navigation.goBack();
-            }}
-            style={styles.addBtn}
-          >
-            <Text style={styles.addBtnText}>
-              Ajouter ({formatEur(product.priceCents * qty)})
-            </Text>
-          </Pressable>
-        </View>
-      )}
     </SafeAreaView>
   );
-};
+}
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F7F6F3' },
-  scanCard: { backgroundColor: '#12151C', borderRadius: 12, padding: 14 },
-  scanTitle: { color: '#FFFFFF', fontSize: 13, fontWeight: '600' },
-  scanRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
-  scanInput: {
-    flex: 1,
-    backgroundColor: '#1C2230',
-    color: '#FFFFFF',
-    borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+  safe: { flex: 1, backgroundColor: theme.bg },
+  content: { padding: theme.spacing.lg, gap: theme.spacing.md },
+  image: { width: "100%", height: 220, marginBottom: theme.spacing.md },
+  topRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    gap: theme.spacing.sm,
+  },
+  eyebrow: { color: theme.muted, fontSize: 12, fontWeight: "600" },
+  name: {
+    color: theme.ink,
+    fontSize: 22,
+    fontWeight: "700",
+    marginTop: theme.spacing.sm,
+  },
+  brand: { color: theme.muted, fontSize: 14, marginTop: theme.spacing.xs },
+  price: {
+    color: theme.accent,
+    fontSize: 20,
+    fontWeight: "700",
+    marginTop: theme.spacing.md,
+  },
+  metadata: {
+    borderTopWidth: 1,
+    borderTopColor: theme.line,
+    flexDirection: "row",
+    justifyContent: "space-between",
+    gap: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  metadataLabel: { color: theme.muted, fontSize: 13 },
+  metadataValue: {
+    color: theme.ink,
+    fontFamily: theme.fontMono,
     fontSize: 13,
   },
-  scanBtn: {
-    backgroundColor: '#2563EB',
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-  },
-  scanBtnText: { color: '#FFFFFF', fontWeight: '600', fontSize: 12 },
-  scanErr: { color: '#FCA5A5', fontSize: 12, marginTop: 6 },
-  card: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: '#E2E4E9',
-    padding: 14,
-  },
-  ean: { fontSize: 11, color: '#6B7280' },
-  name: { fontSize: 17, fontWeight: '700', color: '#1A1D23', marginTop: 4 },
-  price: { fontSize: 18, fontWeight: '700', color: '#2563EB', marginTop: 4 },
-  sectionLabel: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#6B7280',
-    marginTop: 12,
-    marginBottom: 6,
-  },
-  nutriRow: { flexDirection: 'row', gap: 6 },
-  nutriCell: {
-    flex: 1,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: '#F3F4F6',
-    alignItems: 'center',
-  },
-  nutriCellActive: { backgroundColor: '#16A34A' },
-  nutriText: { fontWeight: '700', color: '#6B7280' },
-  nutriTextActive: { color: '#FFFFFF' },
-  allergenCard: {
-    backgroundColor: '#FFF7ED',
-    borderColor: '#FED7AA',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-  },
-  allergenTitle: { fontSize: 12, fontWeight: '700', color: '#9A3412' },
-  allergenText: { fontSize: 12, color: '#9A3412', marginTop: 2 },
-  nutRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 6,
-    borderBottomWidth: 1,
-    borderColor: '#F1F2F4',
-  },
-  nutKey: { fontSize: 12, color: '#374151' },
-  nutVal: { fontSize: 12, fontWeight: '600', color: '#1A1D23' },
-  b2bCard: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#BFDBFE',
-    borderWidth: 1,
-    borderRadius: 12,
-    padding: 12,
-  },
-  b2bTitle: { fontSize: 12, fontWeight: '700', color: '#1E40AF' },
-  tierRow: { flexDirection: 'row', gap: 8, marginTop: 8 },
-  tierBox: {
-    flex: 1,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 8,
-    padding: 8,
-    alignItems: 'center',
-  },
-  tierMin: { fontSize: 11, color: '#6B7280' },
-  tierPrice: { fontSize: 13, fontWeight: '700', color: '#1D4ED8' },
-  footer: {
-    backgroundColor: '#FFFFFF',
-    borderTopWidth: 1,
-    borderColor: '#E2E4E9',
-    padding: 14,
-    flexDirection: 'row',
-    gap: 10,
-  },
-  stepper: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: '#E2E4E9',
-    borderRadius: 10,
-    paddingHorizontal: 8,
-  },
-  stepBtn: { padding: 8 },
-  stepTxt: { fontSize: 16, fontWeight: '700' },
-  qtyTxt: { paddingHorizontal: 10, fontWeight: '700' },
-  addBtn: {
-    flex: 1,
-    backgroundColor: '#2563EB',
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: 12,
-  },
-  addBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
 });

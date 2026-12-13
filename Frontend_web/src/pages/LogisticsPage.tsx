@@ -73,10 +73,14 @@ export const LogisticsPage: React.FC<{ userRole?: UserRole | null }> = ({
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="text-2xl font-semibold text-[#1A1D23]">
+        <div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#98A2B3]">
+          <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+          Stocks &amp; entrepôts
+        </div>
+        <h1 className="text-2xl font-semibold tracking-tight text-[#172033]">
           Logistique &amp; Chambres froides
         </h1>
-        <p className="text-sm text-[#6B7280]">
+        <p className="mt-1 text-sm text-[#667085]">
           PostgreSQL (schéma inventory) · Réservations avec TTL 15 minutes
         </p>
       </div>
@@ -87,8 +91,8 @@ export const LogisticsPage: React.FC<{ userRole?: UserRole | null }> = ({
         </div>
       )}
 
-      <div className="rounded-xl border border-[#E2E4E9] bg-white p-5">
-        <h2 className="mb-3 text-base font-semibold text-[#1A1D23]">
+      <div className="rounded-2xl border border-[#E7EAF0] bg-white p-5 shadow-card md:p-6">
+        <h2 className="mb-4 text-sm font-semibold text-[#172033]">
           Taux de remplissage des entrepôts frigorifiques
         </h2>
 
@@ -140,7 +144,7 @@ export const LogisticsPage: React.FC<{ userRole?: UserRole | null }> = ({
         )}
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-[#E2E4E9] bg-white">
+      <div className="table-wrap rounded-2xl border border-[#E7EAF0] bg-white shadow-card">
         <table className="w-full border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-[#E2E4E9] text-xs text-[#6B7280]">

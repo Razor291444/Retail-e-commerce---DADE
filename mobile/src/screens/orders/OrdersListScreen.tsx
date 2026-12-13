@@ -1,1 +1,1 @@
-export { OrdersListScreen } from "../MoreScreens";
+export { OrdersScreen as OrdersListScreen } from "./OrdersScreen";

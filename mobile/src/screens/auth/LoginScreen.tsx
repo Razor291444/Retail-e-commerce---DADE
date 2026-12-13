@@ -1,6 +1,5 @@
 import React, { useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -8,11 +7,34 @@ import {
   TextInput,
   View,
 } from 'react-native';
-import { httpClient } from '../../api/httpClient';
-import { useAuthStore } from '../../store/authStore';
+import { apiRequest } from '../../api/httpClient';
+import { useAuth } from '../../store/AuthContext';
+import type { RbacRole, TokenPair } from '../../types/models';
+import { Button } from '../../components/common/Button';
+import { TextField } from '../../components/common/TextField';
+import { theme } from '../../theme/tokens';
+
+type AuthResponse = {
+  access_token: string;
+  refresh_token: string;
+  roles: RbacRole[];
+};
+
+function toTokenPair(response: AuthResponse): TokenPair {
+  const role = response.roles.includes('customer')
+    ? 'customer'
+    : response.roles[0];
+  if (!role) throw new Error('Aucun rôle attribué à ce compte.');
+  return {
+    accessToken: response.access_token,
+    refreshToken: response.refresh_token,
+    role,
+    roles: response.roles,
+  };
+}
 
 export const LoginScreen: React.FC = () => {
-  const setSession = useAuthStore((s) => s.setSession);
+  const { login } = useAuth();
   const [mode, setMode] = useState<'password' | 'otp'>('password');
   const [email, setEmail] = useState('customer@market.test');
   const [password, setPassword] = useState('');
@@ -39,11 +61,11 @@ export const LoginScreen: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await httpClient.post<{
-        access_token: string;
-        refresh_token?: string;
-      }>('/auth/login', { email: email.trim(), password });
-      await setSession(res.access_token, res.refresh_token ?? null);
+      const res = await apiRequest<AuthResponse>('/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      await login(toTokenPair(res));
     } catch (err: any) {
       setErrorMsg(
         err?.status === 401
@@ -61,8 +83,9 @@ export const LoginScreen: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      await httpClient.post('/auth/otp/request', {
-        phone_number: phone.trim(),
+      await apiRequest('/auth/otp/request', {
+        method: 'POST',
+        body: JSON.stringify({ phone_number: phone.trim() }),
       });
       setOtpRequested(true);
     } catch (err: any) {
@@ -80,14 +103,14 @@ export const LoginScreen: React.FC = () => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await httpClient.post<{
-        access_token: string;
-        refresh_token?: string;
-      }>('/auth/otp/verify', {
-        phone_number: phone.trim(),
-        code: otpCode,
+      const res = await apiRequest<AuthResponse>('/auth/otp/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          phone_number: phone.trim(),
+          code: otpCode,
+        }),
       });
-      await setSession(res.access_token, res.refresh_token ?? null);
+      await login(toTokenPair(res));
     } catch (err: any) {
       setErrorMsg(
         err?.status === 429
@@ -140,52 +163,42 @@ export const LoginScreen: React.FC = () => {
         )}
 
         {mode === 'password' ? (
-          <>
-            <Text style={styles.label}>Email</Text>
-            <TextInput
+          <View style={styles.formFields}>
+            <TextField
+              label="Email"
               autoCapitalize="none"
               keyboardType="email-address"
               value={email}
               onChangeText={setEmail}
-              style={styles.input}
             />
-            <Text style={styles.label}>Mot de passe</Text>
-            <TextInput
+            <TextField
+              label="Mot de passe"
               secureTextEntry
               value={password}
               onChangeText={setPassword}
-              style={styles.input}
             />
-            <Pressable
-              disabled={loading}
+            <Button
+              label="Se connecter"
+              loading={loading}
               onPress={handlePasswordLogin}
-              style={[styles.primaryBtn, loading && styles.disabled]}
-            >
-              {loading ? (
-                <ActivityIndicator color="#FFFFFF" />
-              ) : (
-                <Text style={styles.primaryText}>Se connecter</Text>
-              )}
-            </Pressable>
-          </>
+              style={styles.action}
+            />
+          </View>
         ) : (
-          <>
-            <Text style={styles.label}>Numéro de téléphone</Text>
-            <TextInput
+          <View style={styles.formFields}>
+            <TextField
+              label="Numéro de téléphone"
               keyboardType="phone-pad"
               value={phone}
               onChangeText={setPhone}
-              style={styles.input}
             />
-            <Pressable
-              disabled={loading}
+            <Button
+              label="Envoyer un code à 6 chiffres"
+              variant="secondary"
+              loading={loading}
               onPress={handleRequestOtp}
-              style={styles.secondaryBtn}
-            >
-              <Text style={styles.secondaryText}>
-                Envoyer un code à 6 chiffres
-              </Text>
-            </Pressable>
+              style={styles.action}
+            />
 
             {otpRequested && (
               <>
@@ -201,27 +214,23 @@ export const LoginScreen: React.FC = () => {
                       }}
                       keyboardType="number-pad"
                       maxLength={1}
+                      accessibilityLabel={`Code OTP chiffre ${idx + 1}`}
                       value={digit}
                       onChangeText={(val) => handleDigitChange(idx, val)}
                       style={styles.otpBox}
                     />
                   ))}
                 </View>
-                <Pressable
-                  disabled={loading || otpCode.length < 6}
+                <Button
+                  label="Vérifier le code & Se connecter"
+                  loading={loading}
+                  disabled={otpCode.length < 6}
                   onPress={handleVerifyOtp}
-                  style={[
-                    styles.primaryBtn,
-                    (loading || otpCode.length < 6) && styles.disabled,
-                  ]}
-                >
-                  <Text style={styles.primaryText}>
-                    Vérifier le code &amp; Se connecter
-                  </Text>
-                </Pressable>
+                  style={styles.action}
+                />
               </>
             )}
-          </>
+          </View>
         )}
       </View>
     </SafeAreaView>
@@ -229,53 +238,53 @@ export const LoginScreen: React.FC = () => {
 };
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F7F6F3' },
+  safe: { flex: 1, backgroundColor: theme.bg },
   header: {
-    backgroundColor: '#12151C',
-    padding: 16,
+    backgroundColor: theme.headerDark,
+    paddingHorizontal: 20,
+    paddingVertical: 16,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
   },
-  brand: { color: '#FFFFFF', fontSize: 18, fontWeight: '700' },
+  brand: { color: theme.card, fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
   badge: {
-    color: '#7FA6FF',
-    backgroundColor: '#1C2230',
+    color: theme.accent,
+    backgroundColor: theme.accentSoft,
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 999,
     fontSize: 11,
     fontWeight: '600',
+    overflow: 'hidden',
   },
   card: {
-    margin: 16,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 14,
+    marginHorizontal: 16,
+    marginTop: 28,
+    backgroundColor: theme.card,
+    borderRadius: theme.radius.xl,
     borderWidth: 1,
-    borderColor: '#E2E4E9',
-    padding: 16,
+    borderColor: theme.line,
+    padding: 20,
+    shadowColor: theme.ink,
+    shadowOpacity: 0.06,
+    shadowRadius: 20,
+    shadowOffset: { width: 0, height: 8 },
+    elevation: 3,
   },
+  formFields: { gap: 14 },
   segment: {
     flexDirection: 'row',
-    backgroundColor: '#F3F4F6',
-    borderRadius: 10,
+    backgroundColor: theme.greyBg,
+    borderRadius: theme.radius.lg,
     padding: 4,
-    marginBottom: 14,
+    marginBottom: 18,
   },
   segBtn: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
-  segActive: { backgroundColor: '#2563EB' },
-  segText: { fontSize: 13, fontWeight: '600', color: '#6B7280' },
-  segTextActive: { color: '#FFFFFF' },
-  label: { fontSize: 12, fontWeight: '600', color: '#374151', marginBottom: 4 },
-  input: {
-    borderWidth: 1,
-    borderColor: '#D1D5DB',
-    borderRadius: 8,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    marginBottom: 12,
-    fontSize: 14,
-  },
+  segActive: { backgroundColor: theme.card, elevation: 1 },
+  segText: { fontSize: 13, fontWeight: '600', color: theme.muted },
+  segTextActive: { color: theme.ink },
+  label: { fontSize: 12, fontWeight: '700', color: theme.neutral, marginBottom: 6 },
   otpRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -284,40 +293,26 @@ const styles = StyleSheet.create({
   },
   otpBox: {
     flex: 1,
-    height: 46,
+    height: 48,
     borderWidth: 1,
-    borderColor: '#D1D5DB',
-    borderRadius: 8,
+    borderColor: theme.line,
+    borderRadius: 11,
     textAlign: 'center',
     fontSize: 18,
     fontWeight: '700',
-    backgroundColor: '#FAFAF9',
+    backgroundColor: theme.bg,
+    color: theme.ink,
   },
-  primaryBtn: {
-    backgroundColor: '#2563EB',
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: 'center',
-    marginTop: 4,
-  },
-  primaryText: { color: '#FFFFFF', fontWeight: '600', fontSize: 14 },
-  secondaryBtn: {
-    borderWidth: 1,
-    borderColor: '#2563EB',
-    borderRadius: 10,
-    paddingVertical: 10,
-    alignItems: 'center',
-    marginBottom: 12,
-  },
-  secondaryText: { color: '#2563EB', fontWeight: '600', fontSize: 13 },
-  disabled: { opacity: 0.5 },
+  action: { marginTop: 4, marginBottom: 12 },
   errorBox: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
+    backgroundColor: theme.badBg,
+    borderColor: theme.bad,
     borderWidth: 1,
     borderRadius: 8,
     padding: 10,
     marginBottom: 12,
   },
-  errorText: { color: '#991B1B', fontSize: 12 },
+  errorText: { color: theme.bad, fontSize: 12, lineHeight: 18 },
 });
+
+export { OtpVerifyScreen } from '../AuthScreens';

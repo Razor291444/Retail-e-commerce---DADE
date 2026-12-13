@@ -1,6 +1,5 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import {
-  ActivityIndicator,
   Pressable,
   SafeAreaView,
   ScrollView,
@@ -8,36 +7,28 @@ import {
   Text,
   View,
 } from 'react-native';
-import { httpClient } from '../../api/httpClient';
-import { useCartStore } from '../../store/cartStore';
+import { apiRequest } from '../../api/httpClient';
+import { useCart } from '../../store/CartContext';
+import {
+  clearOrderIdempotencyKey,
+  getOrCreateOrderIdempotencyKey,
+} from '../../api/idempotency';
+import { Button } from '../../components/common/Button';
 
 const formatEur = (cents: number) =>
   (cents / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 
-function createIdempotencyKey(): string {
-  return `idemp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-export const CartScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
-  const { items, updateQuantity, clearCart } = useCartStore();
-  const [idempotencyKey, setIdempotencyKey] = useState<string>(() =>
-    createIdempotencyKey()
-  );
+export const CartScreen: React.FC = () => {
+  const cart = useCart();
+  const { items, totalCents } = cart;
+  const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [completedOrderId, setCompletedOrderId] = useState<number | null>(null);
   const [networkState, setNetworkState] = useState<{
     code: '409' | '422' | '503' | 'ERR';
     title: string;
     detail: string;
   } | null>(null);
-
-  const totalCents = useMemo(
-    () =>
-      items.reduce(
-        (sum, item) => sum + item.unitPriceCents * item.quantity,
-        0
-      ),
-    [items]
-  );
 
   const sagaRatioPct = Math.min(100, Math.round((totalCents / 20000) * 100));
   const exceeds200Eur = totalCents > 20000;
@@ -48,52 +39,69 @@ export const CartScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
     setNetworkState(null);
 
     try {
-      const created = await httpClient.post<{ id: string }>(
+      const requestKey =
+        idempotencyKey ?? (await getOrCreateOrderIdempotencyKey());
+      setIdempotencyKey(requestKey);
+      const created = await apiRequest<{ id: number; status: string }>(
         '/orders',
         {
-          items: items.map((i) => ({
-            product_id: i.productId,
-            quantity: i.quantity,
-          })),
+          method: 'POST',
+          body: JSON.stringify({
+            items: items.map((item) => ({
+              product_id: item.product.productId,
+              quantity: item.quantity,
+            })),
+          }),
         },
-        {
-          headers: { 'Idempotency-Key': idempotencyKey },
-        }
+        requestKey,
       );
-
-      clearCart();
-      setIdempotencyKey(createIdempotencyKey());
-      navigation.navigate('Orders', { highlightOrderId: created.id });
-    } catch (err: any) {
-      if (err?.status === 422) {
+      await clearOrderIdempotencyKey(201);
+      cart.clear();
+      setIdempotencyKey(null);
+      setCompletedOrderId(created.id);
+    } catch (error: unknown) {
+      const status =
+        typeof error === 'object' &&
+        error !== null &&
+        'status' in error &&
+        typeof error.status === 'number'
+          ? error.status
+          : undefined;
+      const message =
+        typeof error === 'object' &&
+        error !== null &&
+        'message' in error &&
+        typeof error.message === 'string'
+          ? error.message
+          : 'La requête de commande a échoué.';
+      if (status === 422) {
+        await clearOrderIdempotencyKey(status);
         setNetworkState({
           code: '422',
-          title: 'HTTP 422 - Paiement refusé (> 200 €)',
-          detail:
-            'Le service Paiement a refusé le montant supérieur à 200,00 €. Commandes a exécuté la compensation Saga : le stock réservé a été libéré.',
+          title: 'HTTP 422 — Commande refusée',
+          detail: message,
         });
-        setIdempotencyKey(createIdempotencyKey());
-      } else if (err?.status === 409) {
+        setIdempotencyKey(null);
+      } else if (status === 409) {
+        await clearOrderIdempotencyKey(status);
         setNetworkState({
           code: '409',
-          title: 'HTTP 409 Conflict - Stock insuffisant',
-          detail:
-            err?.message ||
-            'La quantité demandée dépasse le stock disponible en entrepôt.',
+          title: 'HTTP 409 — Conflit de commande',
+          detail: message,
         });
-        setIdempotencyKey(createIdempotencyKey());
-      } else if (err?.status === 503 || !err?.status) {
+        setIdempotencyKey(null);
+      } else if (status === 503 || !status) {
         setNetworkState({
           code: '503',
-          title: 'HTTP 503 - Service indisponible (Circuit Breaker)',
+          title: 'Résultat à confirmer',
           detail:
-            'Aucun débit effectué et réservation annulée. Vous pouvez réessayer en conservant la même Idempotency-Key.',
+            `${message} Réessaie avec la même clé d’idempotence.`,
         });
       } else {
         setNetworkState({
           code: 'ERR',
-          title: `Erreur HTTP ${err.status}`,
-          detail: err?.message || 'Échec de validation de la commande.',
+          title: `Erreur HTTP ${status}`,
+          detail: message,
         });
       }
     } finally {
@@ -105,7 +113,9 @@ export const CartScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Mon Panier</Text>
-        <Text style={styles.keyPill}>{idempotencyKey.slice(0, 16)}</Text>
+        {idempotencyKey ? (
+          <Text style={styles.keyPill}>{idempotencyKey.slice(0, 16)}</Text>
+        ) : null}
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
@@ -151,21 +161,32 @@ export const CartScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
           </View>
         )}
 
+        {completedOrderId !== null && (
+          <View style={styles.successCard} accessibilityRole="alert">
+            <Text style={styles.successText}>
+              Commande #{completedOrderId} confirmée.
+            </Text>
+          </View>
+        )}
+
         {items.length === 0 ? (
           <Text style={styles.empty}>Votre panier est vide.</Text>
         ) : (
           items.map((item) => (
-            <View key={item.productId} style={styles.itemCard}>
+            <View key={item.product.productId} style={styles.itemCard}>
               <View style={{ flex: 1 }}>
-                <Text style={styles.itemName}>{item.name}</Text>
+                <Text style={styles.itemName}>{item.product.name}</Text>
                 <Text style={styles.itemSub}>
-                  {formatEur(item.unitPriceCents)} / unité
+                  {formatEur(item.product.priceCents)} / unité
                 </Text>
               </View>
               <View style={styles.stepper}>
                 <Pressable
                   onPress={() =>
-                    updateQuantity(item.productId, item.quantity - 1)
+                    cart.setQuantity(
+                      item.product.productId,
+                      item.quantity - 1,
+                    )
                   }
                   style={styles.stepBtn}
                 >
@@ -174,7 +195,10 @@ export const CartScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
                 <Text style={styles.qty}>{item.quantity}</Text>
                 <Pressable
                   onPress={() =>
-                    updateQuantity(item.productId, item.quantity + 1)
+                    cart.setQuantity(
+                      item.product.productId,
+                      item.quantity + 1,
+                    )
                   }
                   style={styles.stepBtn}
                 >
@@ -191,66 +215,66 @@ export const CartScreen: React.FC<{ navigation: any }> = ({ navigation }) => {
           <Text style={styles.totalLabel}>Total TTC</Text>
           <Text style={styles.totalValue}>{formatEur(totalCents)}</Text>
         </View>
-        <Pressable
-          disabled={items.length === 0 || submitting}
-          onPress={handleCheckout}
-          style={[
-            styles.payBtn,
-            (items.length === 0 || submitting) && styles.disabled,
-          ]}
-        >
-          {submitting ? (
-            <ActivityIndicator color="#FFFFFF" />
-          ) : (
-            <Text style={styles.payBtnText}>
-              Confirmer et Payer (POST /v1/orders)
-            </Text>
-          )}
-        </Pressable>
+        <Button
+          label="Confirmer et payer"
+          loading={submitting}
+          disabled={items.length === 0}
+          onPress={() => void handleCheckout()}
+          style={styles.payBtn}
+        />
       </View>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  safe: { flex: 1, backgroundColor: '#F7F6F3' },
+  safe: { flex: 1, backgroundColor: '#F4F6FA' },
   header: {
-    backgroundColor: '#12151C',
-    padding: 16,
+    backgroundColor: '#FFFFFF',
+    paddingHorizontal: 18,
+    paddingVertical: 15,
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    borderBottomWidth: 1,
+    borderBottomColor: '#E7EAF0',
   },
-  headerTitle: { color: '#FFFFFF', fontSize: 17, fontWeight: '700' },
+  headerTitle: { color: '#172033', fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
   keyPill: {
-    color: '#9CA3AF',
-    backgroundColor: '#1C2230',
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 6,
-    fontSize: 11,
+    color: '#475467',
+    backgroundColor: '#F2F4F7',
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 8,
+    fontSize: 10,
+    overflow: 'hidden',
   },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between' },
   gaugeBox: {
     backgroundColor: '#FFFFFF',
-    borderColor: '#E2E4E9',
+    borderColor: '#E7EAF0',
     borderWidth: 1,
-    borderRadius: 10,
-    padding: 12,
+    borderRadius: 14,
+    padding: 15,
+    shadowColor: '#172033',
+    shadowOpacity: 0.035,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 1,
   },
   gaugeTitle: { color: '#1A1D23', fontWeight: '600', fontSize: 12 },
   warnBox: {
     backgroundColor: '#FEF3C7',
-    borderColor: '#FDE68A',
+    borderColor: '#FEDF89',
     borderWidth: 1,
-    borderRadius: 10,
-    padding: 12,
+    borderRadius: 14,
+    padding: 15,
   },
   warnTitle: { color: '#92400E', fontWeight: '700', fontSize: 12 },
   warnText: { color: '#92400E', fontSize: 12, marginTop: 6 },
   track: {
     height: 8,
-    backgroundColor: '#E5E7EB',
+    backgroundColor: '#E7EAF0',
     borderRadius: 999,
     overflow: 'hidden',
     marginTop: 8,
@@ -258,13 +282,21 @@ const styles = StyleSheet.create({
   fill: { height: '100%', borderRadius: 999 },
   errCard: {
     backgroundColor: '#FEF2F2',
-    borderColor: '#FECACA',
+    borderColor: '#FECDCA',
     borderWidth: 1,
-    borderRadius: 10,
-    padding: 12,
+    borderRadius: 14,
+    padding: 15,
   },
   errTitle: { color: '#991B1B', fontWeight: '700', fontSize: 13 },
   errDetail: { color: '#991B1B', fontSize: 12, marginTop: 4 },
+  successCard: {
+    backgroundColor: '#ECFDF3',
+    borderColor: '#A6F4C5',
+    borderWidth: 1,
+    borderRadius: 14,
+    padding: 15,
+  },
+  successText: { color: '#027A48', fontSize: 13, fontWeight: '700' },
   retryBtn: {
     marginTop: 8,
     backgroundColor: '#FFFFFF',
@@ -279,46 +311,55 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#E2E4E9',
-    padding: 12,
+    borderColor: '#E7EAF0',
+    padding: 14,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    shadowColor: '#172033',
+    shadowOpacity: 0.035,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 4 },
+    elevation: 1,
   },
-  itemName: { fontSize: 14, fontWeight: '600', color: '#1A1D23' },
-  itemSub: { fontSize: 12, color: '#6B7280', marginTop: 2 },
+  itemName: { fontSize: 14, fontWeight: '700', color: '#172033' },
+  itemSub: { fontSize: 12, color: '#667085', marginTop: 3 },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   stepBtn: {
     width: 30,
     height: 30,
     borderRadius: 8,
     borderWidth: 1,
-    borderColor: '#E2E4E9',
+    borderColor: '#E7EAF0',
     alignItems: 'center',
     justifyContent: 'center',
   },
   stepText: { fontSize: 16, fontWeight: '700' },
   qty: { fontSize: 14, fontWeight: '700' },
-  empty: { textAlign: 'center', color: '#6B7280', marginTop: 32 },
+  empty: { textAlign: 'center',   color: '#667085', marginTop: 32 },
   footer: {
     backgroundColor: '#FFFFFF',
     borderTopWidth: 1,
-    borderColor: '#E2E4E9',
-    padding: 16,
+    borderColor: '#E7EAF0',
+    paddingHorizontal: 18,
+    paddingVertical: 15,
   },
   totalRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     marginBottom: 12,
   },
-  totalLabel: { fontSize: 15, fontWeight: '600', color: '#1A1D23' },
-  totalValue: { fontSize: 18, fontWeight: '700', color: '#1A1D23' },
+  totalLabel: { fontSize: 14, fontWeight: '600', color: '#475467' },
+  totalValue: { fontSize: 21, fontWeight: '800', color: '#172033' },
   payBtn: {
     backgroundColor: '#2563EB',
-    borderRadius: 10,
-    paddingVertical: 13,
+    borderRadius: 12,
+    paddingVertical: 15,
     alignItems: 'center',
+    shadowColor: '#2563EB',
+    shadowOpacity: 0.16,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 5 },
+    elevation: 2,
   },
-  payBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
-  disabled: { opacity: 0.45 },
 });

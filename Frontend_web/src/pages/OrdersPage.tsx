@@ -122,13 +122,17 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
   const failedOrders = orders.filter((o) => o.status === 'payment_failed');
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-semibold text-[#1A1D23]">
+          <div className="mb-1.5 flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.16em] text-[#98A2B3]">
+            <span className="h-1.5 w-1.5 rounded-full bg-blue-500" />
+            Flux de commandes
+          </div>
+          <h1 className="text-2xl font-semibold tracking-tight text-[#172033]">
             Commandes &amp; Orchestration Saga
           </h1>
-          <p className="text-sm text-[#6B7280]">
+          <p className="mt-1 text-sm text-[#667085]">
             PostgreSQL (schéma orders) · API REST /v1/orders
           </p>
         </div>
@@ -136,7 +140,7 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
         <select
           value={statusFilter}
           onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-lg border border-[#E2E4E9] bg-white px-3 py-2 text-sm"
+          className="field"
         >
           <option value="all">Tous les statuts</option>
           <option value="paid">Payées (paid)</option>
@@ -161,7 +165,7 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
         </div>
       )}
 
-      <div className="overflow-x-auto rounded-xl border border-[#E2E4E9] bg-white">
+      <div className="table-wrap rounded-2xl border border-[#E7EAF0] bg-white shadow-card">
         <table className="w-full border-collapse text-left text-sm">
           <thead>
             <tr className="border-b border-[#E2E4E9] text-xs text-[#6B7280]">
@@ -194,7 +198,7 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
                   badgeClass: 'bg-[#E5E7EB]',
                 };
                 return (
-                  <tr key={ord.id} className="hover:bg-[#FAFAF9]">
+                  <tr key={ord.id} className="data-row">
                     <td className="px-4 py-3 font-mono font-semibold">
                       #{ord.id.slice(0, 8)}
                     </td>

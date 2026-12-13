@@ -12,7 +12,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 @Configuration
 public class SeedDataConfiguration {
     @Bean
-    ApplicationRunner seedServiceAccount(
+    ApplicationRunner seedUsers(
             JdbcTemplate jdbc,
             PasswordEncoder passwordEncoder,
             @Value("${security.seed.enabled:false}") boolean enabled,
@@ -21,7 +21,13 @@ public class SeedDataConfiguration {
             @Value("${security.seed.admin-email:}") String adminEmail,
             @Value("${security.seed.admin-password:}") String adminPassword,
             @Value("${security.seed.customer-email:}") String customerEmail,
-            @Value("${security.seed.customer-password:}") String customerPassword) {
+            @Value("${security.seed.customer-password:}") String customerPassword,
+            @Value("${security.seed.catalog-manager-email:}") String catalogManagerEmail,
+            @Value("${security.seed.catalog-manager-password:}") String catalogManagerPassword,
+            @Value("${security.seed.analyst-email:}") String analystEmail,
+            @Value("${security.seed.analyst-password:}") String analystPassword,
+            @Value("${security.seed.logistics-email:}") String logisticsEmail,
+            @Value("${security.seed.logistics-password:}") String logisticsPassword) {
         return arguments -> {
             if (!enabled) {
                 return;
@@ -33,14 +39,27 @@ public class SeedDataConfiguration {
             }
             seedUser(jdbc, passwordEncoder, adminEmail, adminPassword, "admin");
             seedUser(jdbc, passwordEncoder, email, password, "service_account");
-            if (customerEmail.isBlank() != customerPassword.isBlank()) {
-                throw new IllegalStateException(
-                        "Both customer seed email and password must be configured together");
-            }
-            if (!customerEmail.isBlank()) {
-                seedUser(jdbc, passwordEncoder, customerEmail, customerPassword, "customer");
-            }
+            seedOptionalUser(jdbc, passwordEncoder, customerEmail, customerPassword, "customer");
+            seedOptionalUser(
+                    jdbc, passwordEncoder, catalogManagerEmail, catalogManagerPassword, "catalog_manager");
+            seedOptionalUser(jdbc, passwordEncoder, analystEmail, analystPassword, "analyst");
+            seedOptionalUser(jdbc, passwordEncoder, logisticsEmail, logisticsPassword, "logistics");
         };
+    }
+
+    private void seedOptionalUser(
+            JdbcTemplate jdbc,
+            PasswordEncoder passwordEncoder,
+            String email,
+            String password,
+            String role) {
+        if (email.isBlank() != password.isBlank()) {
+            throw new IllegalStateException(
+                    "Both seed email and password must be configured for role " + role);
+        }
+        if (!email.isBlank()) {
+            seedUser(jdbc, passwordEncoder, email, password, role);
+        }
     }
 
     private void seedUser(
