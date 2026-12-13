@@ -56,3 +56,5 @@ Thumbs.db
 # RustFS local object data
 Storage/datalake/**
 !Storage/datalake/.gitkeep
+
+backups/
