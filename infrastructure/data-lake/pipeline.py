@@ -31,6 +31,8 @@ from transformations import (
     json_default,
     parquet_rows,
     safe_dataset_path,
+    protect_personal_data,
+    split_valid_rows,
 )
 
 LOG = logging.getLogger("remarket.data_lake")
@@ -124,7 +126,7 @@ DATASETS = {
             "mode": "batch",
             "primary_key": ",".join(DATASET_PRIMARY_KEYS[name]),
             "classification": (
-                "personal_data" if name == "orders.customers" else "internal"
+                "pseudonymised" if name == "orders.customers" else "internal"
             ),
         }
         for name in POSTGRES_TABLES
@@ -220,6 +222,7 @@ def initialize_catalog() -> None:
                 registered_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
             """)
+        
         conn.execute("""
             CREATE TABLE IF NOT EXISTS lake_catalog.ingestion_runs (
                 run_id UUID PRIMARY KEY,
@@ -234,6 +237,12 @@ def initialize_catalog() -> None:
                 error_message TEXT
             )
             """)
+
+        conn.execute(
+            "ALTER TABLE lake_catalog.ingestion_runs ADD COLUMN IF NOT EXISTS rejected_count INTEGER NOT NULL DEFAULT 0"
+        )
+
+            
         conn.execute("""
             CREATE TABLE IF NOT EXISTS lake_catalog.checkpoints (
                 checkpoint_name TEXT PRIMARY KEY,
@@ -293,6 +302,7 @@ def record_run(
     status: str = "SUCCEEDED",
     error_message: str | None = None,
     run_id: uuid.UUID | None = None,
+    rejected_count: int = 0,
 ) -> None:
     completed_at = datetime.now(timezone.utc)
     with psycopg.connect(DATABASE_URL) as conn:
@@ -300,8 +310,8 @@ def record_run(
             """
             INSERT INTO lake_catalog.ingestion_runs
                 (run_id, dataset_name, ingestion_mode, source_ref, target_key, row_count,
-                 status, started_at, completed_at, error_message)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now(), %s)
+                 status, started_at, completed_at, error_message, rejected_count)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, now(), %s, %s)
             """,
             (
                 run_id or uuid.uuid4(),
@@ -313,6 +323,7 @@ def record_run(
                 status,
                 started_at,
                 error_message,
+                rejected_count,
             ),
         )
     INGESTION_RUNS.labels(dataset, mode, status.lower()).inc()
@@ -329,6 +340,7 @@ def load_postgres_batch(writer: LakeWriter) -> None:
         run_id = uuid.uuid4()
         started = datetime.now(timezone.utc)
         row_count = 0
+        rejected_count = 0
         target_prefix = f"curated/{safe_dataset_path(dataset)}/ingest_date={started:%Y-%m-%d}/snapshot-{run_id}"
         with psycopg.connect(DATABASE_URL) as conn:
             cursor = conn.cursor(name=f"lake_{uuid.uuid4().hex}", row_factory=dict_row)
@@ -337,16 +349,22 @@ def load_postgres_batch(writer: LakeWriter) -> None:
                 iter(lambda: cursor.fetchmany(BATCH_CHUNK_SIZE), [])
             ):
                 suffix = f"snapshot-{run_id}-part-{part:05d}"
+                valid, rejected = split_valid_rows(dataset, rows)
+                rows = protect_personal_data(dataset, rows)
+                valid = protect_personal_data(dataset, valid)
+                rejected = protect_personal_data(dataset, rejected)
                 writer.write_records("raw", dataset, rows, suffix)
                 writer.write_records("staging", dataset, rows, suffix)
-                curated = curate_rows(dataset, rows)
+                writer.write_records("quarantine", dataset, rejected, suffix)
+                curated = curate_rows(dataset, valid)
                 writer.write_records("curated", dataset, curated, suffix)
                 writer.write_records(
                     "consumption", dataset, consumption_rows(dataset, curated), suffix
                 )
                 row_count += len(rows)
+                rejected_count += len(rejected)
         record_run(
-            dataset, "batch", dataset, target_prefix, row_count, started, run_id=run_id
+            dataset, "batch", dataset, target_prefix, row_count, started, run_id=run_id, rejected_count=rejected_count
         )
         LOG.info("Batch %s: %d lignes -> %s", dataset, row_count, target_prefix)
 
