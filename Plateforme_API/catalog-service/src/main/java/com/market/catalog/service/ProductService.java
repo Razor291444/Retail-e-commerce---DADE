@@ -18,6 +18,7 @@ import org.springframework.stereotype.Service;
 import com.market.catalog.dto.UpdateProductInput;
 import com.market.catalog.exception.CatalogException;
 import com.market.catalog.exception.ErrorCode;
+import com.market.catalog.event.CatalogEventWriter;
 
 @Service
 public class ProductService {
@@ -29,17 +30,20 @@ public class ProductService {
     private final ProductIdGenerator idGenerator;
     private final ProductValidator validator;
     private final ProductMapper mapper;
+    private final CatalogEventWriter events;
 
     public ProductService(ProductRepository repository,
                           ProductSearchRepository searchRepository,
                           ProductIdGenerator idGenerator,
                           ProductValidator validator,
-                          ProductMapper mapper) {
+                          ProductMapper mapper,
+                          CatalogEventWriter events) {
         this.repository = repository;
         this.searchRepository = searchRepository;
         this.idGenerator = idGenerator;
         this.validator = validator;
         this.mapper = mapper;
+        this.events = events;
     }
 
     // ---------- Lecture ----------
@@ -95,6 +99,7 @@ public class ProductService {
         ProductEntity saved = repository.save(product);
 
         // Étape 6 : publier l'événement product_created dans Kafka
+        events.productCreated(saved);
         return mapper.toDto(saved);
     }
 
@@ -102,6 +107,7 @@ public class ProductService {
 
     public ProductDto update(int productId, UpdateProductInput input) {
         ProductEntity product = getOrThrow(productId);
+        int oldPriceCents = product.getPriceCents();
 
         // Seuls les champs envoyés sont modifiés, et chacun est validé
         if (input.name() != null) {
@@ -134,6 +140,10 @@ public class ProductService {
 
         ProductEntity saved = repository.save(product);
         // Étape 6 : publier product_updated, et product_price_updated si priceChanged
+        events.productUpdated(saved);
+        if (priceChanged) {
+            events.productPriceUpdated(saved, oldPriceCents);
+        }
         return mapper.toDto(saved);
     }
 
@@ -146,6 +156,7 @@ public class ProductService {
         product.setUpdatedAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
         ProductEntity saved = repository.save(product);
         // Étape 6 : publier product_updated
+        events.productUpdated(saved);
         return mapper.toDto(saved);
     }
 
