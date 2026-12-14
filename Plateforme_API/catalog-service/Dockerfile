@@ -1,7 +1,15 @@
-FROM python:3.13-slim
+# Étape 1 : compiler le projet avec Maven
+FROM eclipse-temurin:25-jdk AS build
 WORKDIR /app
-COPY catalog-service/requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-COPY common /app/common
-COPY catalog-service/app.py .
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+COPY .mvn .mvn
+COPY mvnw pom.xml ./
+RUN ./mvnw -q dependency:go-offline
+COPY src src
+RUN ./mvnw -q package -DskipTests
+
+# Étape 2 : image légère qui ne contient que le .jar
+FROM eclipse-temurin:25-jre
+WORKDIR /app
+COPY --from=build /app/target/*.jar app.jar
+EXPOSE 8000
+ENTRYPOINT ["java", "-jar", "app.jar"]

@@ -103,13 +103,26 @@ mdb.getCollection("counters").updateOne(
 );
 
 // ---------------------------------------------------------
+// 3 bis. Collection "outbox" : événements à publier dans Kafka
+// ---------------------------------------------------------
+if (!mdb.getCollectionNames().includes("outbox")) {
+  mdb.createCollection("outbox");
+  print("outbox : collection créée");
+}
+mdb.getCollection("outbox").createIndex(
+  { published_at: 1, created_at: 1 }, { name: "idx_outbox_pending" });
+
+
+// ---------------------------------------------------------
 // 4. Rôle et utilisateur du service Catalogue (moindre droit)
-//    Accès uniquement aux collections catalog et counters.
+//    Accès uniquement aux collections catalog, counters et outbox.
 // ---------------------------------------------------------
 const privileges = [
   { resource: { db: DB_NAME, collection: "catalog" },
     actions: ["find", "insert", "update", "remove"] },
   { resource: { db: DB_NAME, collection: "counters" },
+    actions: ["find", "insert", "update"] },
+  { resource: { db: DB_NAME, collection: "outbox" },
     actions: ["find", "insert", "update"] },
 ];
 

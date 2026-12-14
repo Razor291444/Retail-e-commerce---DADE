@@ -1,0 +1,107 @@
+# Contrat GraphQL du service Catalogue — version 1
+# Point d'accès : POST /v1/graphql (via la gateway)
+# Authentification : en-tête "Authorization: Bearer <JWT>" sur toutes les requêtes.
+# Erreurs : renvoyées dans errors[].extensions.code
+#   UNAUTHENTICATED (401) : jeton absent, invalide ou expiré
+#   FORBIDDEN       (403) : rôle insuffisant
+#   NOT_FOUND             : product_id inconnu
+#   VALIDATION_ERROR      : donnée invalide (prix négatif, code-barres mal formé...)
+#   CONFLICT              : code-barres déjà utilisé, ou suppression d'un produit déjà commandé
+
+"Rôles autorisés à appeler ce champ (contrôlé dans le service)."
+directive @requiresRole(roles: [String!]!) on FIELD_DEFINITION
+
+"Objet JSON libre : caractéristiques propres à chaque produit."
+scalar JSON
+
+"Date et heure ISO 8601, par exemple 2026-12-04T14:00:00Z."
+scalar DateTime
+
+enum ProductStatus {
+  "Visible et vendable"
+  ACTIVE
+  "Archivé : n'est plus vendu, mais reste lisible pour les anciennes commandes"
+  INACTIVE
+}
+
+type Product {
+  "Identifiant partagé avec PostgreSQL (lien logique, vérifié par le code)"
+  productId: Int!
+  barcode: String!
+  name: String!
+  brand: String
+  category: String!
+  subcategory: String
+  "Prix en centimes d'euro, jamais en décimal"
+  priceCents: Int!
+  currency: String!
+  status: ProductStatus!
+  imageUrl: String
+  "Caractéristiques variables : nutriscore_grade, allergènes, quantité..."
+  attributes: JSON
+  createdAt: DateTime!
+  updatedAt: DateTime!
+}
+
+type ProductPage {
+  items: [Product!]!
+  totalCount: Int!
+}
+
+input ProductFilter {
+  "Recherche plein texte sur le nom et la marque"
+  search: String
+  category: String
+  "Par défaut : ACTIVE"
+  status: ProductStatus
+}
+
+input CreateProductInput {
+  barcode: String!
+  name: String!
+  brand: String
+  category: String!
+  subcategory: String
+  priceCents: Int!
+  imageUrl: String
+  attributes: JSON
+}
+
+"Tous les champs sont facultatifs : seuls ceux envoyés sont modifiés."
+input UpdateProductInput {
+  name: String
+  brand: String
+  category: String
+  subcategory: String
+  priceCents: Int
+  imageUrl: String
+  attributes: JSON
+}
+
+type Query {
+  "Un produit par son identifiant. Utilisé par le service Commandes pour vérifier le prix."
+  product(productId: Int!): Product
+    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account"])
+
+  "Liste paginée (limit entre 1 et 100)."
+  products(filter: ProductFilter, limit: Int = 20, offset: Int = 0): ProductPage!
+    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account"])
+}
+
+type Mutation {
+  "Crée un produit ; productId est attribué par le service. Événement : product_created"
+  createProduct(input: CreateProductInput!): Product!
+    @requiresRole(roles: ["admin", "catalog_manager"])
+
+  "Modifie un produit. Événements : product_updated, et product_price_updated si le prix change"
+  updateProduct(productId: Int!, input: UpdateProductInput!): Product!
+    @requiresRole(roles: ["admin", "catalog_manager"])
+
+  "Archive un produit (status INACTIVE). Événement : product_updated"
+  archiveProduct(productId: Int!): Product!
+    @requiresRole(roles: ["admin", "catalog_manager"])
+
+  "Supprime définitivement un produit jamais commandé ; sinon erreur CONFLICT."
+  deleteProduct(productId: Int!): Boolean!
+    @requiresRole(roles: ["admin"])
+}

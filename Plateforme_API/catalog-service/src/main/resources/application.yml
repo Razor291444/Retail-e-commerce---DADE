@@ -1,0 +1,45 @@
+spring:
+  application:
+    name: catalog-service
+  # Selon la version de Spring Boot, la propriété Mongo a changé de nom :
+  # on met les deux, celle qui ne sert pas est ignorée.
+  mongodb:
+    uri: ${MONGO_URL:mongodb://localhost:27017/remarket}
+  data:
+    mongodb:
+      uri: ${MONGO_URL:mongodb://localhost:27017/remarket}
+  graphql:
+    http:
+      path: /v1/graphql   # API versionnée, comme exigé
+    graphiql:
+      enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+    producer:
+      acks: all            # confirmé seulement si copié sur 2 brokers minimum
+
+server:
+  port: 8000              # docker-compose expose 8082 -> 8000
+
+management:
+  opentelemetry:
+    tracing:
+      sampler: parent-based-always-on
+      export:
+        otlp:
+          transport: http
+          endpoint: ${MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT:http://otel-collector:4318/v1/traces}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  metrics:
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+
+catalog:
+  outbox:
+    topic: catalog-events
+    poll-interval-ms: 1000
+    
