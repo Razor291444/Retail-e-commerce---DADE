@@ -7,5 +7,5 @@ import { NetworkProvider } from "./src/store/NetworkContext";
 import { AppNavigator } from "./src/navigation/AppNavigator";
 
 export default function App() {
-  return <SafeAreaProvider><NetworkProvider><CartProvider><AuthProvider><StatusBar style="light" /><AppNavigator /></AuthProvider></CartProvider></NetworkProvider></SafeAreaProvider>;
+  return <SafeAreaProvider><NetworkProvider><CartProvider><AuthProvider><StatusBar style="dark" /><AppNavigator /></AuthProvider></CartProvider></NetworkProvider></SafeAreaProvider>;
 }

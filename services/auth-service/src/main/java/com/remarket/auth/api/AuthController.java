@@ -18,6 +18,8 @@ import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -50,8 +52,10 @@ public class AuthController {
     }
 
     @PostMapping("/v1/auth/logout")
-    public ResponseEntity<Void> logout(@Valid @RequestBody TokenRequest request) {
-        authService.logout(request.refresh_token());
+    public ResponseEntity<Void> logout(
+            @Valid @RequestBody TokenRequest request,
+            @AuthenticationPrincipal Jwt jwt) {
+        authService.logout(request.refresh_token(), UUID.fromString(jwt.getSubject()));
         return ResponseEntity.noContent().build();
     }
 

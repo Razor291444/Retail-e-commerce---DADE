@@ -6,16 +6,11 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 
 import psycopg
-from fastapi import FastAPI, Header, HTTPException, Path, Response
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from common.messaging import EventRuntime
-from common.observability import configure_observability
-
+app = FastAPI(title="ReMarket Payments")
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://remarket:remarket@localhost:5432/remarket")
-RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://remarket:change_me@localhost:5672/%2F")
-
-
 class PaymentRequest(BaseModel):
     order_id: int = Field(gt=0, le=9_223_372_036_854_775_807)
     amount_cents: int = Field(ge=0, le=2_147_483_647)
@@ -133,13 +128,8 @@ def health():
         conn.execute("SELECT 1")
     return {"status": "ok", "service": "payment"}
 
-
-@app.post("/api/payments", status_code=201, responses={200: {"description": "Replayed payment"}})
-def pay(
-    body: PaymentRequest,
-    response: Response,
-    idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=255),
-):
+@app.post("/api/payments")
+def pay(body: PaymentRequest):
     with psycopg.connect(DATABASE_URL) as conn:
         row, created = _create_payment(
             conn,
@@ -154,9 +144,7 @@ def pay(
 
 
 @app.get("/api/payments/{order_id}")
-def get_payment(
-    order_id: Annotated[int, Path(gt=0, le=9_223_372_036_854_775_807)],
-):
+def get_payment(order_id: int):
     with psycopg.connect(DATABASE_URL) as conn:
         row = conn.execute(
             """

@@ -11,11 +11,11 @@ L'application utilise plusieurs technologies complémentaires :
 | Composant | Technologie | Rôle |
 |---|---|---|
 | Frontend Web | React, TypeScript et Vite | Interface utilisateur web |
-| Backend | Java et Spring Boot | Logique métier et API REST |
+| Backend | FastAPI et Spring Boot / Java 21 | APIs Catalogue, Commandes, Stock, Auth et Paiement |
 | Base relationnelle | PostgreSQL | Stockage des données structurées |
 | Base documentaire | MongoDB | Stockage du catalogue de produits |
 | Communication asynchrone | RabbitMQ | Échange d'événements entre les services |
-| Gateway | NGINX | Point d'entrée et routage des requêtes HTTP |
+| Gateway | Traefik | Point d'entrée, routage, ForwardAuth et rate limiting |
 | Conteneurisation | Docker et Docker Compose | Déploiement et lancement des composants |
 | Tests | JUnit, Mockito, Postman et outils complémentaires | Vérification du fonctionnement de l'application |
 | Application mobile future | React Native, Expo et TypeScript | Accès à la marketplace depuis un appareil mobile |
@@ -36,7 +36,7 @@ ReMarket/
 ├── .env.example
 ├── docker-compose.yml
 ├── Plateforme_API/
-├── Gateway/
+├── services/
 ├── Frontend_Web/
 ├── Test/
 ├── Storage/
@@ -48,7 +48,8 @@ ReMarket/
 Chaque dossier possède une responsabilité spécifique :
 
 - **`Plateforme_API/`** : contient les microservices backend.
-- **`Gateway/`** : contient la configuration du reverse proxy NGINX.
+- **`Plateforme_API/gateway-authz/`** : vérifie les JWT RS256/JWKS pour Traefik.
+- **`docker-compose.yml`** : configure Traefik et les routes API versionnées.
 - **`Frontend_Web/`** : contient l'application web React.
 - **`Test/`** : regroupe les tests transversaux et les collections de tests API.
 - **`Storage/`** : contient les scripts de création, de migration et d'initialisation des bases de données.
@@ -65,9 +66,12 @@ Chaque dossier possède une responsabilité spécifique :
 
 ## 3. Organisation des microservices — `Plateforme_API/`
 
-Le backend est divisé en cinq microservices indépendants, développés avec Java et Spring Boot.
+Le backend combine les applications FastAPI de Catalogue, Commandes et Stock
+avec les services Java / Spring Boot d'Authentification et de Paiement.
 
-Chaque microservice possède son propre fichier `pom.xml`, son propre `Dockerfile` et son propre répertoire de tests.
+Les services Java possèdent leur propre projet Maven; les applications Python
+ont chacune leurs dépendances et leur Dockerfile. Les règles d'authentification
+et d'autorisation sont appliquées à la Gateway et répétées dans les services.
 
 Cette organisation permet de séparer les fonctionnalités métier et de limiter les dépendances entre les composants.
 
@@ -77,9 +81,10 @@ Ce service est responsable de l'authentification et de la gestion des comptes ut
 
 Ses principales fonctionnalités sont :
 
-- Inscription et connexion des utilisateurs.
+- Connexion des utilisateurs et rotation des refresh tokens.
 - Gestion des rôles et des autorisations.
 - Génération et validation des jetons JWT.
+- Publication de la clé publique RSA via JWKS.
 - Protection des fonctionnalités nécessitant une authentification.
 
 Les données relationnelles de ce service sont stockées dans PostgreSQL.
@@ -113,17 +118,22 @@ Ses principales fonctionnalités sont :
 - Calcul du montant total.
 - Suivi du statut de la commande.
 - Consultation de l'historique des commandes d'un utilisateur.
-- Coordination avec les services de stock et de paiement.
+- Orchestration des appels au Catalogue, au Stock et au Paiement avec un JWT
+  `service_account`; les autres services métier ne s'appellent pas entre eux.
 
 Les commandes et leurs lignes sont stockées dans PostgreSQL.
 
-Le dossier `messaging/` contient les composants nécessaires à la communication asynchrone avec RabbitMQ.
+Les réservations, le paiement et la création de commande utilisent des appels
+HTTP synchrones orchestrés par `order-service`. Les événements de commande
+sont écrits dans l'outbox du domaine Commandes.
 
 Une commande peut notamment passer par les statuts suivants :
 
-`PENDING` → `CONFIRMED` → `PAID` → `SHIPPED`
+`PENDING` → `PAID` → `PREPARING` → `DELIVERED`
 
-Des statuts supplémentaires, tels que `CANCELLED`, permettent de gérer les annulations. Les transitions exactes devront être définies dans les règles métier.
+Des statuts supplémentaires, tels que `CANCELLED`, permettent de gérer les
+annulations. Le rôle `logistics` fait avancer une commande de `PAID` à
+`PREPARING`, puis à `DELIVERED`.
 
 ### 3.4. `payment-service/` — Gestion des paiements
 
@@ -139,7 +149,8 @@ Ses principales fonctionnalités sont :
 - Communication du résultat aux autres services.
 - Gestion des erreurs et prévention du traitement multiple d'une même opération.
 
-Les paiements sont stockés dans PostgreSQL.
+Le service Java de Paiement stocke ses données dans le schéma isolé `payments`
+de `dbMarketplace` et publie ses événements via une outbox Kafka.
 
 Les statuts peuvent notamment être `PENDING`, `SUCCEEDED`, `FAILED` et `REFUNDED`.
 
@@ -202,33 +213,31 @@ Tous les dossiers ne sont pas obligatoires dans chaque microservice. Leur prése
 
 ---
 
-## 4. Gateway — `Gateway/`
+## 4. Gateway Traefik
 
-Le dossier `Gateway/` contient la configuration de NGINX, utilisé comme reverse proxy.
+Traefik, configuré dans `docker-compose.yml`, est le point d'entrée HTTP unique
+des clients. Le port hôte est `8080`; les ports API des services métier ne sont
+pas publiés sur l'hôte.
 
-Il constitue le point d'entrée HTTP commun du frontend vers les API backend.
-
-Les requêtes sont redirigées vers le microservice correspondant en fonction du chemin demandé.
-
-Exemple de routage :
-
-| Chemin | Service cible |
+| Chemin externe | Service cible |
 |---|---|
-| `/api/auth/**` | `auth-service` |
-| `/api/products/**` | `catalog-service` |
-| `/api/orders/**` | `order-service` |
-| `/api/payments/**` | `payment-service` |
-| `/api/inventory/**` | `inventory-service` |
+| `POST /v1/auth/login`, `/refresh`, `/otp/*` | `java-auth-service` (public, rate limité) |
+| `GET /.well-known/jwks.json` | `java-auth-service` (public) |
+| `/v1/auth/logout`, `/v1/admin/**` | `java-auth-service` (ForwardAuth) |
+| `/v1/graphql` | `catalog-service` (ForwardAuth, réécrit vers `/graphql`) |
+| `/v1/orders/**` | `order-service` (ForwardAuth, réécrit vers `/api/orders/**`) |
+| `/v1/inventory/**`, `/v1/warehouses/**` | `inventory-service` (ForwardAuth) |
+| `/v1/payments/**` | `java-payment-service` (ForwardAuth) |
 
-Le dossier contient :
+`gateway-authz` vérifie la signature RS256, l'expiration et les rôles via le
+JWKS de l'Auth Java. Les services vérifient indépendamment les mêmes JWT; le
+contrôle GraphQL par opération reste dans les resolvers Catalogue. Traefik
+applique une limite stricte de 10 requêtes/minute (burst 20) à l'authentification,
+une limite standard de 100/minute (burst 200) aux routes protégées et des
+timeouts explicites d'entrée et de transport.
 
-- `nginx.conf` : configuration principale de NGINX.
-- `Dockerfile` : instructions de construction du conteneur NGINX.
-- `conf.d/default.conf` : configuration des routes et des serveurs virtuels.
-
-Cette organisation centralise le routage HTTP et évite au frontend de devoir connaître directement l'adresse de chaque microservice.
-
-NGINX ne remplace cependant pas les mécanismes d'authentification et d'autorisation des services backend.
+Il n'existe pas actuellement de service Dashboard/Observability ni de source
+d'agrégats dédiée; ces routes ne sont pas configurées.
 
 ---
 
@@ -594,20 +603,19 @@ Par exemple :
 - Le frontend demande les détails d'une commande à l'`order-service`.
 - Le frontend transmet les informations de connexion à l'`auth-service`.
 
-Les requêtes HTTP passent par NGINX, qui les redirige vers le service correspondant.
+Les requêtes API passent par Traefik, qui vérifie le JWT et les route vers le
+service cible. Seul `order-service` appelle les autres services métier; la
+Gateway ne chaîne jamais d'appels inter-services.
 
-### 12.2. Communication asynchrone : RabbitMQ
+### 12.2. Communication asynchrone : outbox Kafka
 
-RabbitMQ est utilisé pour les traitements qui peuvent être déclenchés par des événements.
+Les services Java Auth et Paiement publient leurs événements Kafka depuis leur
+outbox transactionnelle. Le worker data-lake consomme séparément l'outbox de
+création des commandes.
 
-Par exemple :
-
-- Création d'une commande.
-- Réservation de stock.
-- Résultat d'un paiement.
-- Annulation d'une commande et libération du stock.
-
-Ce fonctionnement permet de découpler les traitements, mais nécessite de gérer les erreurs, les nouvelles tentatives, les messages dupliqués et les états intermédiaires.
+L'orchestration de commande actuelle appelle Catalogue, Stock et Paiement en
+HTTP depuis `order-service`. RabbitMQ reste présent dans l'infrastructure,
+mais n'est pas le mécanisme de cette orchestration.
 
 ### 12.3. Bases de données
 

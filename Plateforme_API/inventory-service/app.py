@@ -342,6 +342,17 @@ app = FastAPI(title="ReMarket Inventory", lifespan=lifespan)
 configure_observability(app, "inventory-service")
 
 
+
+class ReservationRequest(StockChange):
+    order_id: int
+
+
+class WarehouseChange(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    city: str | None = None
+    capacity_units: int = Field(gt=0)
+
+
 @app.get("/health")
 def health():
     with psycopg.connect(DATABASE_URL) as conn:

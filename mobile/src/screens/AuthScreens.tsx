@@ -6,6 +6,25 @@ import { theme } from "../theme/tokens";
 import { apiRequest } from "../api/httpClient";
 import { useAuth } from "../store/AuthContext";
 import type { AuthStackParamList } from "../navigation/types";
+import type { RbacRole, TokenPair } from "../types/models";
+
+type AuthResponse = {
+  access_token: string;
+  refresh_token: string;
+  roles: RbacRole[];
+};
+
+function toTokenPair(response: AuthResponse): TokenPair {
+  const roles = response.roles;
+  const role = roles.includes("customer") ? "customer" : roles[0];
+  if (!role) throw new Error("Aucun rôle attribué à ce compte");
+  return {
+    accessToken: response.access_token,
+    refreshToken: response.refresh_token,
+    role,
+    roles,
+  };
+}
 
 export function LoginScreen({ navigation }: NativeStackScreenProps<AuthStackParamList, "Login">) {
   const { login } = useAuth();
@@ -20,8 +39,8 @@ export function LoginScreen({ navigation }: NativeStackScreenProps<AuthStackPara
     try {
       if (otp) { await apiRequest("/auth/otp/request", { method: "POST", body: JSON.stringify({ phone }) }); navigation.navigate("OtpVerify", { phone }); }
       else {
-        const pair = await apiRequest<{ access_token: string; refresh_token: string; role: "customer" }>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
-        await login({ accessToken: pair.access_token, refreshToken: pair.refresh_token, role: pair.role });
+        const response = await apiRequest<AuthResponse>("/auth/login", { method: "POST", body: JSON.stringify({ email, password }) });
+        await login(toTokenPair(response));
       }
     } catch (cause) { setError((cause as Error).message || "Connexion impossible"); }
     finally { setLoading(false); }
@@ -37,8 +56,8 @@ export function OtpVerifyScreen({ route }: NativeStackScreenProps<AuthStackParam
     if (attempts >= 3) return;
     setLoading(true);
     try {
-      const pair = await apiRequest<{ access_token: string; refresh_token: string; role: "customer" }>("/auth/otp/verify", { method: "POST", body: JSON.stringify({ phone: route.params.phone, code }) });
-      await login({ accessToken: pair.access_token, refreshToken: pair.refresh_token, role: pair.role });
+      const response = await apiRequest<AuthResponse>("/auth/otp/verify", { method: "POST", body: JSON.stringify({ phone_number: route.params.phone, code }) });
+      await login(toTokenPair(response));
     } catch { setAttempts((value) => value + 1); }
     finally { setLoading(false); }
   }

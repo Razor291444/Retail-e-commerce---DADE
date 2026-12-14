@@ -1,74 +1,78 @@
 # ReMarket
 
-Plateforme de marketplace alimentaire construite autour des données Open Food
-Facts. Le dépôt réunit une application web, des microservices Python et Java,
-PostgreSQL, MongoDB, RabbitMQ, Kafka, un Data Lake objet et un traitement Spark.
+Marketplace alimentaire basée sur Open Food Facts.
 
-Ce guide décrit le démarrage local sous Windows avec PowerShell, les résultats
-à contrôler à chaque étape et les premiers diagnostics en cas d'échec.
+## Stack
 
-## 1. Périmètre du dépôt et état réel
+- Python 3.13 + FastAPI pour Auth, Catalogue, Commandes, Stock et Paiement
+- GraphQL Strawberry + MongoDB pour le catalogue
+- PostgreSQL partagé avec un schéma par domaine transactionnel
+- Traefik comme API Gateway
+- React + TypeScript + Vite pour le frontend
 
-| Volet | Composants présents | Vérification principale | Limites à connaître |
-|---|---|---|---|
-| Stockage SQL/NoSQL | PostgreSQL (`orders`, `payments`, `inventory`, `auth`), MongoDB (`catalog`), scripts de schéma | Schémas, contraintes, index et partitions visibles dans PostgreSQL ; MongoDB joignable | Les services Python utilisent le compte commun `remarket` sur PostgreSQL. Les rôles séparés sont configurés pour les services Java. Le dépôt ne fournit pas de procédure de sauvegarde/restauration testée ni de fiches ADR formalisées. |
-| Data Lake | RustFS compatible S3, worker Python, Parquet dans `raw/staging/curated/consumption`, catalogue et journal d'ingestion PostgreSQL | Objets visibles dans la console RustFS ; exécutions `SUCCEEDED` dans `lake_catalog.ingestion_runs` | Les fichiers sont Parquet, pas Iceberg/Delta. Le worker ne fait pas de transformations Spark batch. Les données personnelles restent dans les zones antérieures à `consumption`. |
-| API et services | Traefik, services REST Python, catalogue GraphQL Spring Boot, Auth/Paiement Java supplémentaires, saga RabbitMQ | `/health`, `/docs`, GraphQL, statut final d'une commande | Le service Catalogue est Spring/Java (pas Strawberry). Les routes REST Python sont sous `/api/*` (non versionnées `/v1`). Traefik route les requêtes, mais le Compose ne configure pas de politique générale d'authentification ni de limitation de débit. |
-| Temps réel | Cluster Kafka à 3 brokers, outbox Kafka pour Commandes/Stock/Panier, événements Paiement, Spark Structured Streaming, alertes PostgreSQL et checkpoints Docker | `analytics.alerts`, API `/api/alerts`, dashboard web/mobile et métriques Spark | Les seuils de pic de commandes et d'abandon sont configurables dans `.env`. |
-| Observabilité | Métriques Prometheus des APIs, de Spark et du Data Lake ; métriques Actuator des services Java ; traces OpenTelemetry vers Tempo ; logs JSON sur stdout ; dashboards et règles Grafana/Prometheus | Grafana, Prometheus `/targets` et logs `docker compose logs` | Les alertes sont visibles dans Prometheus/Grafana mais aucune notification Alertmanager ni centralisation Loki des logs n'est configurée. Les seuils sont des valeurs de démonstration locales. |
-
-Le périmètre est fonctionnel pour les démonstrations décrites ci-dessous, mais
-ne satisfait pas encore tous les livrables d'une plateforme de production
-(authentification gateway généralisée, Iceberg/Delta, sauvegarde/restauration
-automatisée, alerting avec notifications, centralisation des logs, etc.). Les
-simplifications doivent être signalées dans le dossier technique.
-
-## 2. Prérequis
-
-- Windows 10/11 avec Docker Desktop installé et démarré, moteur Linux activé.
-- Docker Compose v2 (`docker compose`, et non l'ancien `docker-compose`).
-- Git et PowerShell.
-- OpenSSL pour créer les clés RSA locales des services Java.
-- Facultatif : Python 3.13, Node.js 22/npm, Java 25 si vous lancez les tests ou
-  les outils hors conteneurs.
-
-Depuis PowerShell, placez-vous à la racine du dépôt :
+## Démarrage
 
 ```powershell
-Set-Location "C:\chemin\vers\Retail-e-commerce---DADE"
-docker version
-docker compose version
+docker compose up --build
 ```
 
-Les deux premières commandes doivent afficher une version client **et** serveur
-Docker, puis une version de Compose v2. Si le serveur Docker est inaccessible,
-démarrez Docker Desktop et attendez que son état soit « Running ».
+Applications :
 
-## 3. Préparer la configuration locale (premier lancement)
+| Composant | Accès |
+|---|---|
+| Frontend React | http://localhost:3000 |
+| Gateway Traefik | http://localhost |
+| Dashboard Traefik | http://localhost:8088 |
+| Auth REST direct | http://localhost:8081 |
+| Catalogue GraphQL direct | http://localhost:8082/graphql |
 
-Copiez le modèle de configuration. Ne partagez jamais `.env`, les clés RSA ou
-des secrets réels :
+Les services exposent aussi `/health`. Par exemple :
 
 ```powershell
-if (-not (Test-Path .env)) {
-    Copy-Item .env.example .env
-} else {
-    Write-Host ".env existe déjà : il est conservé. Vérifiez ses variables sans le publier."
-}
+Invoke-RestMethod http://localhost:8081/health
+Invoke-RestMethod http://localhost:8082/health
+docker compose ps
+```
+
+## Datalake RustFS
+
+RustFS et le worker `data-lake` sont lancés dans Docker Compose. Les fichiers
+de données persistants de RustFS sont stockés sous `Storage/datalake` sur
+l'hôte, monté dans le conteneur sur `/data`. Arrêtez RustFS Launcher avant de
+lancer Compose s'il utilise déjà les ports `9000` ou `9001`.
+
+L'API S3 est joignable depuis les conteneurs via `http://rustfs:9000` et la
+console depuis l'hôte via `http://localhost:9001`. Le bucket
+`remarket-lake` est créé automatiquement. Les clés d'accès sont configurées
+par `RUSTFS_ACCESS_KEY` et `RUSTFS_SECRET_KEY` dans `.env`.
+
+Le worker copie les snapshots des tables PostgreSQL et du catalogue MongoDB en Parquet dans les zones
+`raw/staging/curated/consumption`, et capte les créations de commandes par
+micro-batch via l'outbox transactionnelle. Le registre et l'historique
+d'ingestion sont disponibles dans `lake_catalog.datasets` et
+`lake_catalog.ingestion_runs` de PostgreSQL.
+
+Voir le guide [Datalake RustFS](docs/architecture/data-lake.md) pour le schéma
+d'architecture, le catalogue des datasets, les paramètres, les limites et les
+étapes de vérification.
+
+## Services Java Authentification et Paiement
+
+Les services Spring Boot 3 / Java 21 sont ajoutés en parallèle sous
+`services/auth-service` et `services/payment-service`. Les applications FastAPI
+existantes restent inchangées et continuent de servir les routes `/api/auth` et
+`/api/payments`; les nouveaux services Java exposent `/v1/auth`,
+`/.well-known/jwks.json` et `/v1/payments` via Traefik.
+
+Les deux services partagent le conteneur PostgreSQL dédié `dbMarketplace` mais
+se connectent avec les rôles distincts `auth_svc` et `payments_svc`, chacun
+limité à son schéma. Ils publient les événements des tables outbox vers Kafka
+(`auth-events` et `payments-events`). Pour Compose, générez des clés RSA
+locales (non suivies par Git), copiez `.env.example` vers `.env`, puis lancez
+`docker compose up --build` :
+
+```powershell
 New-Item -ItemType Directory -Force secrets\jwt | Out-Null
-```
-
-Dans `.env`, remplacez les valeurs `change_me`, `change-me-*` et
-`replace-with-local-dev-password` par des valeurs de développement locales.
-Les variables `POSTGRES_*` du modèle correspondent aussi aux valeurs par défaut
-du générateur de données local. Le service PostgreSQL Compose utilise
-actuellement `remarket` comme base, utilisateur et mot de passe ; si vous
-modifiez ces valeurs, adaptez également `docker-compose.yml` et les URL de
-connexion des services.
-
-Créez les clés RSA attendues par les services Auth/Paiement Java :
-
-```powershell
 openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out secrets\jwt\private.pem
 openssl pkey -in secrets\jwt\private.pem -pubout -out secrets\jwt\public.pem
 ```

@@ -264,14 +264,8 @@ services:
       retries: 20
       start_period: 10s
   auth-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: auth-service/Dockerfile
-    environment:
-      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
-      JWT_SECRET: ${JWT_SECRET:-change-me-in-production}
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
+    build: ./Plateforme_API/auth-service
+    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, JWT_SECRET=change-me-in-production]
     ports: ["8081:8000"]
     depends_on:
       postgres-schema:
@@ -299,6 +293,14 @@ services:
       AUTH_SEED_SERVICE_PASSWORD: ${AUTH_SEED_SERVICE_PASSWORD:-}
       AUTH_SEED_ADMIN_EMAIL: ${AUTH_SEED_ADMIN_EMAIL:-}
       AUTH_SEED_ADMIN_PASSWORD: ${AUTH_SEED_ADMIN_PASSWORD:-}
+      AUTH_SEED_CUSTOMER_EMAIL: ${AUTH_SEED_CUSTOMER_EMAIL:-}
+      AUTH_SEED_CUSTOMER_PASSWORD: ${AUTH_SEED_CUSTOMER_PASSWORD:-}
+      AUTH_SEED_CATALOG_MANAGER_EMAIL: ${AUTH_SEED_CATALOG_MANAGER_EMAIL:-}
+      AUTH_SEED_CATALOG_MANAGER_PASSWORD: ${AUTH_SEED_CATALOG_MANAGER_PASSWORD:-}
+      AUTH_SEED_ANALYST_EMAIL: ${AUTH_SEED_ANALYST_EMAIL:-}
+      AUTH_SEED_ANALYST_PASSWORD: ${AUTH_SEED_ANALYST_PASSWORD:-}
+      AUTH_SEED_LOGISTICS_EMAIL: ${AUTH_SEED_LOGISTICS_EMAIL:-}
+      AUTH_SEED_LOGISTICS_PASSWORD: ${AUTH_SEED_LOGISTICS_PASSWORD:-}
     volumes:
       - ${JWT_KEY_DIRECTORY:-./secrets/jwt}:/run/secrets/jwt:ro
     depends_on:
@@ -314,91 +316,59 @@ services:
       start_period: 30s
     labels:
       - "traefik.enable=true"
-      - "traefik.http.routers.java-auth.rule=PathPrefix(`/v1/auth`)"
-      - "traefik.http.routers.java-auth.entrypoints=web"
-      - "traefik.http.routers.java-auth.service=java-auth"
+      - "traefik.http.routers.java-auth-public.rule=Path(`/v1/auth/login`) || Path(`/v1/auth/refresh`) || Path(`/v1/auth/otp/request`) || Path(`/v1/auth/otp/verify`)"
+      - "traefik.http.routers.java-auth-public.entrypoints=web"
+      - "traefik.http.routers.java-auth-public.middlewares=request-context@docker,auth-rate-limit@docker"
+      - "traefik.http.routers.java-auth-public.service=java-auth"
+      - "traefik.http.routers.java-auth-protected.rule=Path(`/v1/auth/logout`) || Path(`/v1/admin`) || PathPrefix(`/v1/admin/`)"
+      - "traefik.http.routers.java-auth-protected.entrypoints=web"
+      - "traefik.http.routers.java-auth-protected.middlewares=request-context@docker,auth-rate-limit@docker,jwt-authz@docker"
+      - "traefik.http.routers.java-auth-protected.service=java-auth"
       - "traefik.http.routers.java-jwks.rule=Path(`/.well-known/jwks.json`)"
       - "traefik.http.routers.java-jwks.entrypoints=web"
+      - "traefik.http.routers.java-jwks.middlewares=request-context@docker"
       - "traefik.http.routers.java-jwks.service=java-auth"
       - "traefik.http.services.java-auth.loadbalancer.server.port=8005"
-  
   catalog-service:
-    build: ./Plateforme_API/catalog-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: catalog-service/Dockerfile
     environment:
       MONGO_URL: mongodb://${CATALOG_MONGO_USER}:${CATALOG_MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=${MONGO_DB}
       MONGO_DATABASE: ${MONGO_DB}
       MONGO_COLLECTION: catalog
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
-      MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: http://otel-collector:4318/v1/traces
     ports: ["8082:8000"]
-    depends_on:
-      mongodb:
-        condition: service_started
-      kafka-init:
-        condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/v1/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
-  
+    depends_on: [mongodb]
+    labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
   inventory-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: inventory-service/Dockerfile
-    environment:
-      - DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket
-      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2F
-      - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
-      - OTEL_TRACES_SAMPLER_ARG=${OTEL_TRACES_SAMPLER_ARG:-0.1}
+    build: ./Plateforme_API/inventory-service
+    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
     ports: ["8083:8000"]
     depends_on:
       analytics-alerts-schema:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
-      kafka:
-        condition: service_healthy
     labels: ["traefik.enable=true", "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)", "traefik.http.services.inventory.loadbalancer.server.port=8000"]
   order-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: order-service/Dockerfile
-    environment:
-      - DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket
-      - INVENTORY_URL=http://inventory-service:8000
-      - PAYMENT_URL=http://payment-service:8000
-      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2F
-      - KAFKA_BOOTSTRAP_SERVERS=${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
-      - OTEL_TRACES_SAMPLER_ARG=${OTEL_TRACES_SAMPLER_ARG:-0.1}
+    build: ./Plateforme_API/order-service
+    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, INVENTORY_URL=http://inventory-service:8000, PAYMENT_URL=http://payment-service:8000]
     ports: ["8084:8000"]
     depends_on:
-      analytics-alerts-schema:
-        condition: service_completed_successfully
-      rabbitmq:
+      postgres:
         condition: service_healthy
-      inventory-service:
+      catalog-service:
         condition: service_started
-      payment-service:
+      inventory-service:
         condition: service_started
       data-lake:
         condition: service_healthy
-      kafka:
-        condition: service_healthy
     labels: ["traefik.enable=true", "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)", "traefik.http.services.orders.loadbalancer.server.port=8000"]
   payment-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: payment-service/Dockerfile
-    environment:
-      - DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket
-      - RABBITMQ_URL=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2F
-      - OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4317
-      - OTEL_TRACES_SAMPLER_ARG=${OTEL_TRACES_SAMPLER_ARG:-0.1}
+    build: ./Plateforme_API/payment-service
+    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
     ports: ["8085:8000"]
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
-      rabbitmq:
-        condition: service_healthy
     labels: ["traefik.enable=true", "traefik.http.routers.payment.rule=PathPrefix(`/api/payments`)", "traefik.http.services.payment.loadbalancer.server.port=8000"]
   java-payment-service:
     build: ./services/payment-service
@@ -408,7 +378,7 @@ services:
       SPRING_DATASOURCE_USERNAME: ${PAYMENTS_DB_USER:-payments_svc}
       SPRING_DATASOURCE_PASSWORD: ${PAYMENTS_DB_PASSWORD:-change-me-payments}
       AUTH_JWKS_URI: http://java-auth-service:8005/.well-known/jwks.json
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
       PAYMENTS_EVENTS_TOPIC: ${PAYMENTS_EVENTS_TOPIC:-payments-events}
       MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector:4318/v1/traces
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
@@ -429,6 +399,7 @@ services:
       - "traefik.enable=true"
       - "traefik.http.routers.java-payment.rule=PathPrefix(`/v1/payments`)"
       - "traefik.http.routers.java-payment.entrypoints=web"
+      - "traefik.http.routers.java-payment.middlewares=request-context@docker,api-rate-limit@docker,jwt-authz@docker"
       - "traefik.http.services.java-payment.loadbalancer.server.port=8006"
   alerts-service:
     build:
@@ -451,53 +422,11 @@ services:
       - "traefik.http.routers.alerts.entrypoints=web"
       - "traefik.http.services.alerts.loadbalancer.server.port=8000"
   traefik:
-    image: traefik:v3.6
+    image: traefik:v3.2
     command: --api.insecure=true --providers.docker=true --providers.docker.exposedbydefault=false --entrypoints.web.address=:80
     ports: ["80:80", "8088:8080"]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
-    depends_on: [auth-service, java-auth-service, catalog-service, inventory-service, order-service, payment-service, java-payment-service, alerts-service]
-  tempo:
-    image: grafana/tempo:2.7.2
-    command: ["--config.file=/etc/tempo.yml"]
-    ports: ["3200:3200"]
-    volumes:
-      - ./infrastructure/observability/tempo.yml:/etc/tempo.yml:ro
-      - tempo-data:/var/tempo
-    restart: unless-stopped
-  otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.120.0
-    command: ["--config=/etc/otel-collector.yml"]
-    ports: ["4317:4317", "4318:4318"]
-    volumes:
-      - ./infrastructure/observability/otel-collector.yml:/etc/otel-collector.yml:ro
-    depends_on: [tempo]
-    restart: unless-stopped
-  prometheus:
-    image: prom/prometheus:v3.2.1
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-      - --storage.tsdb.retention.time=15d
-      - --web.enable-lifecycle
-    ports: ["9090:9090"]
-    volumes:
-      - ./infrastructure/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./infrastructure/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
-      - prometheus-data:/prometheus
-    restart: unless-stopped
-  grafana:
-    image: grafana/grafana:11.5.2
-    environment:
-      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
-      GF_USERS_ALLOW_SIGN_UP: "false"
-    ports: ["3001:3000"]
-    volumes:
-      - grafana-data:/var/lib/grafana
-      - ./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro
-      - ./infrastructure/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
-    depends_on: [prometheus, tempo]
-    restart: unless-stopped
+    depends_on: [auth-service, java-auth-service, catalog-service, inventory-service, order-service, payment-service, java-payment-service]
   frontend:
     build: ./Frontend_web
     ports: ["3000:80"]

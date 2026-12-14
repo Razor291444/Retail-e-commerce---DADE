@@ -113,9 +113,11 @@ public class AuthService {
     }
 
     @Transactional
-    public void logout(String rawToken) {
-        jdbc.update("UPDATE auth.refresh_tokens SET revoked = TRUE WHERE token_hash = ?",
-                sha256(rawToken));
+    public void logout(String rawToken, UUID userId) {
+        jdbc.update(
+                "UPDATE auth.refresh_tokens SET revoked = TRUE "
+                        + "WHERE token_hash = ? AND user_id = ? AND revoked = FALSE",
+                sha256(rawToken), userId);
     }
 
     @Transactional
@@ -243,7 +245,12 @@ public class AuthService {
                 UUID.randomUUID(), userId, sha256(refreshToken),
                 OffsetDateTime.ofInstant(
                         Instant.now().plus(30, ChronoUnit.DAYS), ZoneOffset.UTC));
-        return new TokenResponse(jwtService.issue(userId, roles), refreshToken, "Bearer");
+        return new TokenResponse(
+                jwtService.issue(userId, roles),
+                refreshToken,
+                "Bearer",
+                List.copyOf(roles),
+                accessTokenMinutes * 60);
     }
 
     private String randomToken() {
