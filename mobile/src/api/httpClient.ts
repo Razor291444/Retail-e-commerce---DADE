@@ -5,6 +5,16 @@ import type { ApiErrorShape, RbacRole } from "../types/models";
 
 let refreshPromise: Promise<string | null> | null = null;
 
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function getAccessToken(): Promise<string | null> {
   return getStoredValue("remarket.access_token");
 }
@@ -15,14 +25,17 @@ async function refreshAccessToken(): Promise<string | null> {
     const refreshToken = await getStoredValue("remarket.refresh_token");
     if (!refreshToken) return null;
     try {
-      const response = await fetch(`${environment.gatewayUrl}${environment.restBasePath}/auth/refresh`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Request-ID": createUuidV4() },
-        body: JSON.stringify({ refresh_token: refreshToken }),
-        signal: AbortSignal.timeout(environment.timeoutMs),
-      });
+      const response = await fetchWithTimeout(
+        `${environment.gatewayUrl}${environment.restBasePath}/auth/refresh`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Request-ID": createUuidV4() },
+          body: JSON.stringify({ refresh_token: refreshToken }),
+        },
+        environment.timeoutMs,
+      );
       if (!response.ok) return null;
-      const data = await response.json() as { access_token: string; refresh_token?: string; roles?: RbacRole[] };
+      const data = (await response.json()) as { access_token: string; refresh_token?: string; roles?: RbacRole[] };
       await setStoredValue("remarket.access_token", data.access_token);
       if (data.refresh_token) await setStoredValue("remarket.refresh_token", data.refresh_token);
       if (data.roles) await setStoredValue("remarket.roles", JSON.stringify(data.roles));
@@ -47,12 +60,15 @@ export async function revokeSession(): Promise<void> {
       "X-Request-ID": createUuidV4(),
     });
     if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
-    return fetch(`${environment.gatewayUrl}${environment.restBasePath}/auth/logout`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ refresh_token: refreshToken }),
-      signal: AbortSignal.timeout(environment.timeoutMs),
-    });
+    return fetchWithTimeout(
+      `${environment.gatewayUrl}${environment.restBasePath}/auth/logout`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      },
+      environment.timeoutMs,
+    );
   };
 
   let response = await sendLogout();
@@ -82,15 +98,17 @@ export async function apiRequest<T>(
   const token = await getAccessToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
+  const targetUrl = `${environment.gatewayUrl}${basePath}${path}`;
   let response: Response;
   try {
-    response = await fetch(`${environment.gatewayUrl}${basePath}${path}`, {
-      ...init,
-      headers,
-      signal: AbortSignal.timeout(environment.timeoutMs),
-    });
-  } catch {
-    throw { status: 503, message: "Service temporairement indisponible (Circuit Breaker ouvert). Aucun débit effectué, réservation annulée", code: "NETWORK_ERROR" } satisfies ApiErrorShape;
+    response = await fetchWithTimeout(targetUrl, { ...init, headers }, environment.timeoutMs);
+  } catch (error) {
+    console.error("[httpClient] Échec réseau sur", targetUrl, error);
+    throw {
+      status: 503,
+      message: "Impossible de joindre l'API. Vérifiez l'adresse de la passerelle, le réseau et que les services Auth et Gateway sont démarrés.",
+      code: "NETWORK_ERROR",
+    } satisfies ApiErrorShape;
   }
 
   if (response.status === 401) {
@@ -101,12 +119,14 @@ export async function apiRequest<T>(
       throw { status: 401, message: "Session expirée ou code invalide" } satisfies ApiErrorShape;
     }
     headers.set("Authorization", `Bearer ${refreshed}`);
-    response = await fetch(`${environment.gatewayUrl}${basePath}${path}`, { ...init, headers, signal: AbortSignal.timeout(environment.timeoutMs) });
+    response = await fetchWithTimeout(targetUrl, { ...init, headers }, environment.timeoutMs);
   }
 
   if (!response.ok) {
     let payload: { message?: string; detail?: string; code?: string } = {};
-    try { payload = await response.json(); } catch {}
+    try {
+      payload = await response.json();
+    } catch {}
     throw {
       status: response.status,
       code: payload.code,
@@ -114,5 +134,5 @@ export async function apiRequest<T>(
       retryAfterSeconds: Number(response.headers.get("Retry-After") || 0) || undefined,
     } satisfies ApiErrorShape;
   }
-  return response.status === 204 ? undefined as T : response.json();
+  return response.status === 204 ? (undefined as T) : response.json();
 }

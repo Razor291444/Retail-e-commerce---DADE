@@ -22,15 +22,15 @@ Applications :
 |---|---|
 | Frontend React | http://localhost:3000 |
 | Gateway Traefik | http://localhost |
-| Dashboard Traefik | http://localhost:8088 |
-| Auth REST direct | http://localhost:8081 |
-| Catalogue GraphQL direct | http://localhost:8082/graphql |
+| Dashboard Traefik | http://localhost:18088 |
+| Auth REST direct | http://localhost:18081 |
+| Catalogue GraphQL direct | http://localhost:18082/graphql |
 
 Les services exposent aussi `/health`. Par exemple :
 
 ```powershell
-Invoke-RestMethod http://localhost:8081/health
-Invoke-RestMethod http://localhost:8082/health
+Invoke-RestMethod http://localhost:18081/health
+Invoke-RestMethod http://localhost:18082/health
 docker compose ps
 ```
 
@@ -137,17 +137,17 @@ puis dans ceux de ses dépendances.
 |---|---|---|
 | Application web React | [http://localhost:3000](http://localhost:3000) | La page ReMarket s'affiche. |
 | API Gateway Traefik | [http://localhost](http://localhost) | Entrée des routes exposées par la gateway. |
-| Dashboard Traefik | [http://localhost:8088](http://localhost:8088) | Routeurs et services Docker visibles. |
-| Auth REST (FastAPI) | `http://localhost:8081` | API de santé et endpoints Auth historiques. |
-| Catalogue GraphQL | `http://localhost:8082/v1/graphql` | Endpoint GraphQL direct du service. |
+| Dashboard Traefik | [http://localhost:18088](http://localhost:18088) | Routeurs et services Docker visibles. |
+| Auth REST (FastAPI) | `http://localhost:18081` | API de santé et endpoints Auth historiques. |
+| Catalogue GraphQL | `http://localhost:18082/v1/graphql` | Endpoint GraphQL direct du service. |
 | GraphQL via gateway | `http://localhost/v1/graphql` | Même API derrière Traefik. |
 | API d'alertes | `http://localhost/api/alerts` | Alertes actives avec type, source, horodatage et détails. |
-| Inventory Swagger | [http://localhost:8083/docs](http://localhost:8083/docs) | Contrat interactif du service Inventory. |
-| Orders Swagger | [http://localhost:8084/docs](http://localhost:8084/docs) | Contrat interactif du service Orders. |
-| Payments Swagger | [http://localhost:8085/docs](http://localhost:8085/docs) | Contrat interactif du service Payments. |
+| Inventory Swagger | [http://localhost:18083/docs](http://localhost:18083/docs) | Contrat interactif du service Inventory. |
+| Orders Swagger | [http://localhost:18084/docs](http://localhost:18084/docs) | Contrat interactif du service Orders. |
+| Payments Swagger | [http://localhost:18085/docs](http://localhost:18085/docs) | Contrat interactif du service Payments. |
 | Console RustFS | [http://localhost:9001](http://localhost:9001) | Console RustFS ; utiliser les identifiants RustFS de `.env`. |
 | API S3 RustFS | `http://localhost:9000` | Endpoint S3 pour les clients exécutés sur l'hôte. |
-| Kafka UI | [http://localhost:8090](http://localhost:8090) | Cluster `market`, brokers et topics visibles. |
+| Kafka UI | [http://localhost:18090](http://localhost:18090) | Cluster `market`, brokers et topics visibles. |
 | RabbitMQ Management | [http://localhost:15672](http://localhost:15672) | Connexion avec les identifiants RabbitMQ de `.env`. |
 
 Les services Java Auth/Paiement sont routés par Traefik sous `/v1/auth` et
@@ -158,11 +158,11 @@ Les services Java Auth/Paiement sont routés par Traefik sous `/v1/auth` et
 Les contrôles suivants doivent retourner une réponse HTTP sans erreur :
 
 ```powershell
-Invoke-RestMethod http://localhost:8081/health
-Invoke-RestMethod http://localhost:8083/health
-Invoke-RestMethod http://localhost:8084/health
-Invoke-RestMethod http://localhost:8085/health
-Invoke-RestMethod http://localhost:8082/actuator/health
+Invoke-RestMethod http://localhost:18081/health
+Invoke-RestMethod http://localhost:18083/health
+Invoke-RestMethod http://localhost:18084/health
+Invoke-RestMethod http://localhost:18085/health
+Invoke-RestMethod http://localhost:18082/actuator/health
 ```
 
 Pour vérifier PostgreSQL, les quatre schémas opérationnels et les tables
@@ -232,7 +232,7 @@ $body = @{
 
 $order = Invoke-RestMethod `
     -Method Post `
-    -Uri http://localhost:8084/api/orders `
+    -Uri http://localhost:18084/api/orders `
     -Headers @{ "Idempotency-Key" = "demo-readme-001" } `
     -ContentType "application/json" `
     -Body $body
@@ -261,7 +261,7 @@ Pour tester le contrat GraphQL du catalogue, envoyez une requête de lecture :
 ```powershell
 $graphql = @{ query = "{ products(limit: 5, offset: 0) { items { productId name priceCents } totalCount } }" } |
     ConvertTo-Json -Depth 5
-Invoke-RestMethod -Method Post -Uri http://localhost:8082/v1/graphql `
+Invoke-RestMethod -Method Post -Uri http://localhost:18082/v1/graphql `
     -ContentType "application/json" -Body $graphql
 ```
 
@@ -408,7 +408,7 @@ checkpoint si vous souhaitez tester une reprise.
 
 Si Kafka ne publie pas les messages, vérifiez que les trois brokers et
 `kafka-init` sont prêts, que le topic `orders-events` existe, et consultez
-[http://localhost:8090](http://localhost:8090). Dans un conteneur, l'adresse
+[http://localhost:18090](http://localhost:18090). Dans un conteneur, l'adresse
 Kafka est `kafka:9092,kafka-2:9092,kafka-3:9092`; depuis Windows, le générateur
 conteneurisé utilise cette adresse interne.
 
@@ -497,6 +497,12 @@ identifiants de l'administrateur proviennent de
 par des valeurs locales non partagées. Le flux OTP exige en plus un fournisseur
 configuré via `OTP_DELIVERY_URL`.
 
+Le service `gateway-authz` doit aussi être démarré : il fournit à Traefik les
+middlewares de corrélation, de limitation de débit et de vérification des JWT.
+Si vous démarrez seulement Auth et Traefik, les routeurs concernés restent
+désactivés et renvoient `404`. `docker compose up --build -d` démarre ce service
+avec le reste de la plateforme.
+
 Si un service Java reste `unhealthy`, inspectez `docker compose logs
 java-auth-service` ou `docker compose logs java-payment-service`, l'état des
 clés montées dans `secrets\jwt` et la disponibilité de `java-postgres` /
@@ -536,6 +542,10 @@ npm start
 Scannez le QR code avec Expo Go ou choisissez un simulateur dans le terminal.
 L'adresse d'API configurée par l'application doit être joignable depuis
 l'appareil (sur un téléphone, `localhost` désigne le téléphone, pas le PC).
+Traefik expose l'API sur le port `80` : utilisez l'IP LAN du PC avec
+`http://<IP-DU-PC>` sur un téléphone, ou `http://10.0.2.2` dans l'émulateur
+Android. Redémarrez Expo avec `npx expo start --clear` après modification de
+`mobile/.env`.
 Les tests et le contrôle TypeScript sont `npm test -- --watchAll=false` et
 `npm run typecheck`.
 
@@ -564,9 +574,9 @@ Générez du trafic pour remplir les métriques et traces, puis relisez le
 dashboard :
 
 ```powershell
-Invoke-WebRequest http://localhost:8084/docs
-Invoke-WebRequest http://localhost:8083/docs
-Invoke-WebRequest http://localhost:8086/docs
+Invoke-WebRequest http://localhost:18084/docs
+Invoke-WebRequest http://localhost:18083/docs
+Invoke-WebRequest http://localhost:18086/docs
 Invoke-RestMethod http://localhost:9090/api/v1/targets
 ```
 

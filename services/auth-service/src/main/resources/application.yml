@@ -47,6 +47,8 @@ management:
 logging:
   config: classpath:logback-spring.xml
 security:
+  cors:
+    allowed-origins: "${AUTH_CORS_ALLOWED_ORIGINS:http://localhost:8088,http://127.0.0.1:8088,http://localhost:19006,http://127.0.0.1:19006}"
   jwt:
     private-key-path: ${JWT_PRIVATE_KEY_PATH:}
     public-key-path: ${JWT_PUBLIC_KEY_PATH:}

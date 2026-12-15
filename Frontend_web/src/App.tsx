@@ -31,6 +31,21 @@ function parseJwt(token: string | null): JwtClaims | null {
   }
 }
 
+function readValidStoredAccessToken(): string | null {
+  const token = getStoredAccessToken();
+  const claims = parseJwt(token);
+  if (
+    token &&
+    (!claims?.roles?.length ||
+      !claims.exp ||
+      claims.exp * 1000 <= Date.now())
+  ) {
+    clearAuthTokens();
+    return null;
+  }
+  return token;
+}
+
 function readHashRoute(): WebRoute {
   const raw = window.location.hash.replace(/^#\/?/, '') as WebRoute;
   const valid: WebRoute[] = [
@@ -45,9 +60,7 @@ function readHashRoute(): WebRoute {
 
 export function App() {
   const [route, setRoute] = useState<WebRoute>(readLocationRoute);
-  const [token, setToken] = useState<string | null>(() =>
-    getStoredAccessToken()
-  );
+  const [token, setToken] = useState<string | null>(readValidStoredAccessToken);
   const [authMode, setAuthMode] = useState<'password' | 'otp'>('password');
   const [email, setEmail] = useState('admin@market.test');
   const [password, setPassword] = useState('');
