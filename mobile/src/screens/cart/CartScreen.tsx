@@ -25,13 +25,10 @@ export const CartScreen: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [completedOrderId, setCompletedOrderId] = useState<number | null>(null);
   const [networkState, setNetworkState] = useState<{
-    code: '409' | '422' | '503' | 'ERR';
+    code: '401' | '403' | '409' | '422' | '429' | '503' | 'ERR';
     title: string;
     detail: string;
   } | null>(null);
-
-  const sagaRatioPct = Math.min(100, Math.round((totalCents / 20000) * 100));
-  const exceeds200Eur = totalCents > 20000;
 
   const handleCheckout = async () => {
     if (items.length === 0 || submitting) return;
@@ -43,7 +40,7 @@ export const CartScreen: React.FC = () => {
         idempotencyKey ?? (await getOrCreateOrderIdempotencyKey());
       setIdempotencyKey(requestKey);
       const created = await apiRequest<{ id: number; status: string }>(
-        '/orders',
+        '/api/orders',
         {
           method: 'POST',
           body: JSON.stringify({
@@ -67,41 +64,45 @@ export const CartScreen: React.FC = () => {
         typeof error.status === 'number'
           ? error.status
           : undefined;
-      const message =
-        typeof error === 'object' &&
-        error !== null &&
-        'message' in error &&
-        typeof error.message === 'string'
-          ? error.message
-          : 'La requête de commande a échoué.';
       if (status === 422) {
         await clearOrderIdempotencyKey(status);
         setNetworkState({
           code: '422',
-          title: 'HTTP 422 — Commande refusée',
-          detail: message,
+          title: 'Commande impossible',
+          detail: 'Vérifiez les produits et les quantités de votre panier.',
         });
         setIdempotencyKey(null);
       } else if (status === 409) {
         await clearOrderIdempotencyKey(status);
         setNetworkState({
           code: '409',
-          title: 'HTTP 409 — Conflit de commande',
-          detail: message,
+          title: 'Le panier a changé',
+          detail: 'Le stock ou le catalogue a changé. Vérifiez votre panier.',
         });
         setIdempotencyKey(null);
-      } else if (status === 503 || !status) {
+      } else if (status === 503 || status === 429 || !status) {
         setNetworkState({
           code: '503',
-          title: 'Résultat à confirmer',
-          detail:
-            `${message} Réessaie avec la même clé d’idempotence.`,
+          title: 'Confirmation en attente',
+          detail: 'La confirmation a échoué. Réessayez sans risque de doublon.',
+        });
+      } else if (status === 401) {
+        setNetworkState({
+          code: '401',
+          title: 'Session expirée',
+          detail: 'Reconnectez-vous avant de confirmer la commande.',
+        });
+      } else if (status === 403) {
+        setNetworkState({
+          code: '403',
+          title: 'Commande non autorisée',
+          detail: 'Ce compte ne permet pas de passer une commande.',
         });
       } else {
         setNetworkState({
           code: 'ERR',
-          title: `Erreur HTTP ${status}`,
-          detail: message,
+          title: 'Commande non confirmée',
+          detail: 'Une erreur est survenue. Réessayez dans quelques instants.',
         });
       }
     } finally {
@@ -113,48 +114,17 @@ export const CartScreen: React.FC = () => {
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
         <Text style={styles.headerTitle}>Mon Panier</Text>
-        {idempotencyKey ? (
-          <Text style={styles.keyPill}>{idempotencyKey.slice(0, 16)}</Text>
-        ) : null}
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
-        <View style={exceeds200Eur ? styles.warnBox : styles.gaugeBox}>
-          <View style={styles.rowBetween}>
-            <Text style={exceeds200Eur ? styles.warnTitle : styles.gaugeTitle}>
-              Jauge plafond Saga ({formatEur(totalCents)} / 200,00 €)
-            </Text>
-            <Text style={exceeds200Eur ? styles.warnTitle : styles.gaugeTitle}>
-              {sagaRatioPct} %
-            </Text>
-          </View>
-          <View style={styles.track}>
-            <View
-              style={[
-                styles.fill,
-                {
-                  width: `${sagaRatioPct}%`,
-                  backgroundColor: exceeds200Eur ? '#B91C1C' : '#2563EB',
-                },
-              ]}
-            />
-          </View>
-          {exceeds200Eur && (
-            <Text style={styles.warnText}>
-              Au-dessus de 200,00 €, Paiement refusera la transaction (HTTP 422)
-              et libérera automatiquement le stock réservé.
-            </Text>
-          )}
-        </View>
-
         {networkState && (
           <View style={styles.errCard}>
             <Text style={styles.errTitle}>{networkState.title}</Text>
             <Text style={styles.errDetail}>{networkState.detail}</Text>
-            {networkState.code === '503' && (
+            {['503', '429'].includes(networkState.code) && (
               <Pressable onPress={handleCheckout} style={styles.retryBtn}>
                 <Text style={styles.retryBtnText}>
-                  Réessayer avec la même Idempotency-Key
+                  Réessayer
                 </Text>
               </Pressable>
             )}
@@ -240,46 +210,6 @@ const styles = StyleSheet.create({
     borderBottomColor: '#E7EAF0',
   },
   headerTitle: { color: '#172033', fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
-  keyPill: {
-    color: '#475467',
-    backgroundColor: '#F2F4F7',
-    paddingHorizontal: 9,
-    paddingVertical: 6,
-    borderRadius: 8,
-    fontSize: 10,
-    overflow: 'hidden',
-  },
-  rowBetween: { flexDirection: 'row', justifyContent: 'space-between' },
-  gaugeBox: {
-    backgroundColor: '#FFFFFF',
-    borderColor: '#E7EAF0',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 15,
-    shadowColor: '#172033',
-    shadowOpacity: 0.035,
-    shadowRadius: 10,
-    shadowOffset: { width: 0, height: 4 },
-    elevation: 1,
-  },
-  gaugeTitle: { color: '#1A1D23', fontWeight: '600', fontSize: 12 },
-  warnBox: {
-    backgroundColor: '#FEF3C7',
-    borderColor: '#FEDF89',
-    borderWidth: 1,
-    borderRadius: 14,
-    padding: 15,
-  },
-  warnTitle: { color: '#92400E', fontWeight: '700', fontSize: 12 },
-  warnText: { color: '#92400E', fontSize: 12, marginTop: 6 },
-  track: {
-    height: 8,
-    backgroundColor: '#E7EAF0',
-    borderRadius: 999,
-    overflow: 'hidden',
-    marginTop: 8,
-  },
-  fill: { height: '100%', borderRadius: 999 },
   errCard: {
     backgroundColor: '#FEF2F2',
     borderColor: '#FECDCA',

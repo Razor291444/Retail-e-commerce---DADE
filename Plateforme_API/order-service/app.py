@@ -141,7 +141,7 @@ async def _catalog_item(
         json={
             "query": (
                 "query OrderProduct($productId: Int!) { "
-                "product(productId: $productId) { productId name price status } }"
+                "product(productId: $productId) { productId name priceCents status } }"
             ),
             "variables": {"productId": product_id},
         },
@@ -151,16 +151,16 @@ async def _catalog_item(
     if payload.get("errors"):
         raise HTTPException(502, "Catalogue lookup failed")
     product = (payload.get("data") or {}).get("product")
-    if not product or product.get("status", "active") != "active":
+    if not product or str(product.get("status", "ACTIVE")).upper() != "ACTIVE":
         raise HTTPException(409, f"Product {product_id} is unavailable")
-    price = product.get("price")
-    if not isinstance(price, (int, float)) or price < 0:
+    price_cents = product.get("priceCents")
+    if not isinstance(price_cents, int) or price_cents < 0:
         raise HTTPException(502, "Catalogue returned an invalid price")
     return {
         "product_id": product_id,
         "quantity": 0,
         "product_name": product.get("name") or f"Product {product_id}",
-        "unit_price_cents": int(round(price * 100)),
+        "unit_price_cents": price_cents,
     }
 
 

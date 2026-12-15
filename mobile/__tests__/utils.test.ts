@@ -14,11 +14,11 @@ describe("formatting and B2B tiers", () => {
     expect(calculateB2bUnitPriceCents(tiers, 7)).toBe(279);
   });
   it("maps HTTP errors to UI guidance", () => {
-    expect(mapApiError(401)).toContain("Session expirée");
-    expect(mapApiError(403)).toContain("403");
-    expect(mapApiError(409)).toContain("Stock insuffisant");
-    expect(mapApiError(422)).toContain("200");
-    expect(mapApiError(429)).toContain("Trop de requêtes");
-    expect(mapApiError(503)).toContain("Circuit Breaker");
+    expect(mapApiError(401)).toContain("session a expiré");
+    expect(mapApiError(403)).not.toContain("403");
+    expect(mapApiError(409)).toContain("conflit");
+    expect(mapApiError(422)).toContain("pas valides");
+    expect(mapApiError(429)).toContain("Trop de tentatives");
+    expect(mapApiError(503)).not.toContain("Circuit Breaker");
   });
 });

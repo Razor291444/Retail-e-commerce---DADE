@@ -24,8 +24,8 @@ export async function sendClickstreamEvent(event: "QR_SCAN" | "CART_ADD" | "PROD
         data: { ...data, session_id: await getSessionId() },
       }),
     });
-    if (!response.ok) console.warn(`Clickstream request failed (${response.status}).`);
-  } catch (error) {
-    console.warn("Clickstream request failed.", error);
+    if (!response.ok) return;
+  } catch {
+    return;
   }
 }

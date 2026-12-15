@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  Pressable,
   RefreshControl,
   SafeAreaView,
   ScrollView,
@@ -7,12 +8,15 @@ import {
   Text,
   View,
 } from "react-native";
+import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { apiRequest } from "../../api/httpClient";
 import { Card } from "../../components/common/Card";
 import { EmptyState, ErrorState, LoadingState } from "../../components/common/States";
 import { StatusBadge } from "../../components/common/StatusBadge";
 import { theme } from "../../theme/tokens";
 import type { ApiErrorShape } from "../../types/models";
+import type { MainTabsParamList, RootStackParamList } from "../../navigation/types";
 
 interface MobileOrder {
   id: number;
@@ -60,7 +64,9 @@ function formatDate(value: string) {
       });
 }
 
-export function OrdersScreen() {
+type Props = BottomTabScreenProps<MainTabsParamList, "Orders">;
+
+export function OrdersScreen({ navigation }: Props) {
   const [orders, setOrders] = useState<MobileOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -69,7 +75,7 @@ export function OrdersScreen() {
   const loadOrders = useCallback(async () => {
     setError(null);
     try {
-      const result = await apiRequest<MobileOrder[]>("/orders?limit=100");
+      const result = await apiRequest<MobileOrder[]>("/api/orders?limit=200");
       setOrders(result);
     } catch (cause: unknown) {
       setError(toApiError(cause));
@@ -102,7 +108,7 @@ export function OrdersScreen() {
           <Text style={styles.eyebrow}>ESPACE CLIENT</Text>
           <Text style={styles.title}>Mes commandes</Text>
           <Text style={styles.subtitle}>
-            Historique récupéré depuis le service Commandes.
+            Les 200 commandes les plus récentes, chargées depuis le service Commandes.
           </Text>
         </View>
 
@@ -128,16 +134,27 @@ export function OrdersScreen() {
         ) : null}
         {!loading && !error
           ? orders.map((order) => (
-              <Card key={order.id}>
-                <View style={styles.orderHeader}>
-                  <Text style={styles.orderId}>Commande #{order.id}</Text>
-                  <StatusBadge status={order.status} />
-                </View>
-                <Text style={styles.total}>{formatEur(order.total_cents)}</Text>
-                <Text style={styles.date}>
-                  {formatDate(order.created_at)}
-                </Text>
-              </Card>
+              <Pressable
+                key={order.id}
+                accessibilityRole="button"
+                accessibilityLabel={`Voir le détail de la commande ${order.id}`}
+                onPress={() =>
+                  navigation
+                    .getParent<NativeStackNavigationProp<RootStackParamList>>()
+                    ?.navigate("OrderTracking", { orderId: order.id })
+                }
+              >
+                <Card>
+                  <View style={styles.orderHeader}>
+                    <Text style={styles.orderId}>Commande #{order.id}</Text>
+                    <StatusBadge status={order.status} />
+                  </View>
+                  <Text style={styles.total}>{formatEur(order.total_cents)}</Text>
+                  <Text style={styles.date}>
+                    {formatDate(order.created_at)}
+                  </Text>
+                </Card>
+              </Pressable>
             ))
           : null}
       </ScrollView>

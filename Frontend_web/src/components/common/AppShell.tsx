@@ -102,7 +102,6 @@ interface AppShellProps {
   activeRoute: WebRoute;
   onNavigate: (route: WebRoute) => void;
   userRole: UserRole | null;
-  userSub: string | null;
   onLogout: () => void;
   children: React.ReactNode;
 }
@@ -111,7 +110,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   activeRoute,
   onNavigate,
   userRole,
-  userSub,
   onLogout,
   children,
 }) => {
@@ -128,8 +126,8 @@ export const AppShell: React.FC<AppShellProps> = ({
                 Market<span className="text-blue-400">.</span>
               </span>
             </div>
-            <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 font-mono text-[10px] font-semibold tracking-wide text-[#9CB8FF]">
-              ADMIN
+            <span className="rounded-full border border-white/10 bg-white/5 px-2.5 py-1 text-[10px] font-semibold tracking-wide text-[#9CB8FF]">
+              OPÉRATIONS
             </span>
           </div>
 
@@ -166,7 +164,7 @@ export const AppShell: React.FC<AppShellProps> = ({
                   </span>
                   {!allowed && (
                     <span className="rounded-md bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
-                      403
+                      Accès limité
                     </span>
                   )}
                 </button>
@@ -180,11 +178,6 @@ export const AppShell: React.FC<AppShellProps> = ({
             Plateforme ReMarket
           </div>
           <div className="mt-1">Gestion · Catalogue · Logistique</div>
-          {userSub && (
-            <div className="mt-3 truncate rounded-lg bg-white/5 px-2.5 py-2 font-mono text-[10px] text-slate-400">
-              sub: {userSub}
-            </div>
-          )}
         </div>
       </aside>
 
@@ -199,7 +192,16 @@ export const AppShell: React.FC<AppShellProps> = ({
           <div className="flex items-center gap-3">
             <span className="hidden text-right sm:block">
               <span className="block text-xs font-semibold text-ink">
-                {userRole ?? 'Session'}
+                {userRole
+                  ? {
+                      admin: 'Administration',
+                      catalog_manager: 'Gestion catalogue',
+                      analyst: 'Analyse',
+                      logistics: 'Logistique',
+                      service_account: 'Service',
+                      customer: 'Client',
+                    }[userRole]
+                  : 'Session'}
               </span>
               <span className="block text-[10px] text-subtle">
                 Accès sécurisé

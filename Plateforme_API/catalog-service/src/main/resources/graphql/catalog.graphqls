@@ -81,11 +81,11 @@ input UpdateProductInput {
 type Query {
   "Un produit par son identifiant. Utilisé par le service Commandes pour vérifier le prix."
   product(productId: Int!): Product
-    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account"])
+    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account", "customer"])
 
   "Liste paginée (limit entre 1 et 100)."
   products(filter: ProductFilter, limit: Int = 20, offset: Int = 0): ProductPage!
-    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account"])
+    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account", "customer"])
 }
 
 type Mutation {

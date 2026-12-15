@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import { graphqlRequest } from "../../api/graphqlClient";
+import { apiRequest } from "../../api/httpClient";
 import { Button } from "../../components/common/Button";
 import { Card } from "../../components/common/Card";
 import { ErrorState, LoadingState } from "../../components/common/States";
@@ -26,9 +27,8 @@ type CatalogProduct = {
   brand: string | null;
   category: string | null;
   imageUrl: string | null;
-  price: number;
-  quantity: number;
-  status: "active" | "inactive";
+  priceCents: number;
+  status: "ACTIVE" | "INACTIVE";
 };
 
 const PRODUCT_QUERY = `
@@ -40,8 +40,7 @@ const PRODUCT_QUERY = `
       brand
       category
       imageUrl
-      price
-      quantity
+      priceCents
       status
     }
   }
@@ -57,15 +56,19 @@ export function ProductDetailScreen({ route }: Props) {
   const [brand, setBrand] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+  const [inventoryError, setInventoryError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
     setLoading(true);
     setError(null);
-    void graphqlRequest<{ product: CatalogProduct | null }>(PRODUCT_QUERY, {
-      productId: route.params.productId,
-    })
-      .then(({ product: result }) => {
+    setQuantity(null);
+    setInventoryError(null);
+    async function loadProduct() {
+      try {
+        const { product: result } = await graphqlRequest<{
+          product: CatalogProduct | null;
+        }>(PRODUCT_QUERY, { productId: route.params.productId });
         if (!active) return;
         if (!result) {
           setError(new Error("Produit introuvable dans le catalogue."));
@@ -76,14 +79,20 @@ export function ProductDetailScreen({ route }: Props) {
           barcode: result.barcode ?? "",
           name: result.name,
           category: result.category ?? "",
-          priceCents: Math.round(result.price * 100),
-          status: result.status,
+          priceCents: result.priceCents,
+          status: result.status === "ACTIVE" ? "active" : "inactive",
         });
-        setQuantity(result.quantity);
         setImageUrl(result.imageUrl);
         setBrand(result.brand);
-      })
-      .catch((cause: unknown) => {
+        try {
+          const inventory = await apiRequest<{ available_quantity: number }>(
+            `/api/inventory/${result.productId}`,
+          );
+          if (active) setQuantity(inventory.available_quantity);
+        } catch {
+          if (active) setInventoryError("Le stock de ce produit est indisponible.");
+        }
+      } catch (cause: unknown) {
         if (active) {
           setError(
             cause instanceof Error
@@ -91,10 +100,11 @@ export function ProductDetailScreen({ route }: Props) {
               : new Error("Impossible de charger le produit."),
           );
         }
-      })
-      .finally(() => {
+      } finally {
         if (active) setLoading(false);
-      });
+      }
+    }
+    void loadProduct();
     return () => {
       active = false;
     };
@@ -134,9 +144,14 @@ export function ProductDetailScreen({ route }: Props) {
                 </Text>
               </View>
               <View style={styles.metadata}>
-                <Text style={styles.metadataLabel}>Quantité catalogue</Text>
-                <Text style={styles.metadataValue}>{quantity ?? "—"}</Text>
+                <Text style={styles.metadataLabel}>Stock disponible</Text>
+                <Text style={styles.metadataValue}>
+                  {quantity === null ? "Indisponible" : quantity}
+                </Text>
               </View>
+              {inventoryError ? (
+                <Text style={styles.inventoryError}>{inventoryError}</Text>
+              ) : null}
             </Card>
             {product.status === "active" ? (
               <Button
@@ -189,4 +204,5 @@ const styles = StyleSheet.create({
     fontFamily: theme.fontMono,
     fontSize: 13,
   },
+  inventoryError: { color: theme.bad, fontSize: 12, marginBottom: theme.spacing.sm },
 });

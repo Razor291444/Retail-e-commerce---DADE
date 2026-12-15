@@ -1,10 +1,10 @@
 import { PagePlaceholder } from '../components/common/PagePlaceholder';
 
 const metrics = [
-  { label: 'Latence p95', value: '—', hint: 'Métriques Prometheus non reçues' },
-  { label: 'Taux d’erreur', value: '—', hint: 'Aucune fenêtre de mesure disponible' },
-  { label: 'Débit', value: '—', hint: 'Flux Kafka non connecté' },
-  { label: 'Consumer lag', value: '—', hint: 'Mesure indisponible' },
+  { label: 'Latence p95', value: '—', hint: 'Aucune source de métriques configurée' },
+  { label: 'Taux d’erreur', value: '—', hint: 'Aucune sonde de mesure disponible' },
+  { label: 'Débit', value: '—', hint: 'Aucune mesure de flux disponible' },
+  { label: 'Consumer lag', value: '—', hint: 'Aucune mesure de consommation disponible' },
 ];
 
 const services = [
@@ -21,9 +21,8 @@ export function ObservabilityPage() {
   return (
     <PagePlaceholder
       title="Observabilité plateforme"
-      subtitle="État des services, latences et flux événementiels. Les indicateurs restent neutres tant que leur source n’est pas branchée."
-      endpointContract="GET /health/ready · /metrics"
-      statusLabel="API d’observabilité absente"
+      subtitle="Les sondes et sources de métriques ne sont pas configurées dans cette installation. Aucun état de santé n’est simulé."
+      statusLabel="Mesures indisponibles"
       metrics={metrics}
     >
       <section className="overflow-hidden rounded-2xl border border-[#E7EAF0] bg-white shadow-card">
@@ -33,11 +32,11 @@ export function ObservabilityPage() {
               Santé des composants
             </h2>
             <p className="mt-1 text-xs text-[#98A2B3]">
-              État vérifié par la plateforme, sans sondes synthétiques.
+              Aucun contrôle de santé n’est disponible pour ces composants.
             </p>
           </div>
           <span className="rounded-full bg-[#F2F4F7] px-2.5 py-1 text-[10px] font-semibold text-[#667085]">
-            En attente des sondes
+            Non mesuré
           </span>
         </div>
         <div className="grid gap-px bg-[#EEF0F4] sm:grid-cols-2 xl:grid-cols-3">

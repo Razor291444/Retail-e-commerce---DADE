@@ -15,7 +15,6 @@ import {
 } from './api/httpClient';
 
 interface JwtClaims {
-  sub?: string;
   roles?: UserRole[];
   exp?: number;
 }
@@ -62,8 +61,9 @@ export function App() {
   const [route, setRoute] = useState<WebRoute>(readLocationRoute);
   const [token, setToken] = useState<string | null>(readValidStoredAccessToken);
   const [authMode, setAuthMode] = useState<'password' | 'otp'>('password');
-  const [email, setEmail] = useState('admin@market.test');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [passwordVisible, setPasswordVisible] = useState(false);
   const [phone, setPhone] = useState('+33612345678');
   const [otpCode, setOtpCode] = useState('');
   const [otpSent, setOtpSent] = useState(false);
@@ -74,7 +74,7 @@ export function App() {
     const onLocationChange = () => setRoute(readLocationRoute());
     const onSessionExpired = () => {
       setToken(null);
-      setAuthError('Session expirée ou jeton invalide (HTTP 401).');
+      setAuthError('Votre session a expiré. Reconnectez-vous.');
     };
     window.addEventListener('hashchange', onLocationChange);
     window.addEventListener('popstate', onLocationChange);
@@ -118,9 +118,9 @@ export function App() {
     } catch (err: any) {
       setAuthError(
         err?.status === 401
-          ? 'Identifiants invalides (HTTP 401).'
+          ? 'Email ou mot de passe incorrect.'
           : err?.status === 429
-          ? 'Trop de tentatives de connexion (HTTP 429 Rate Limit).'
+          ? 'Trop de tentatives. Patientez avant de réessayer.'
           : err?.message || 'Erreur réseau lors de la connexion.'
       );
     } finally {
@@ -137,7 +137,7 @@ export function App() {
     } catch (err: any) {
       setAuthError(
         err?.status === 429
-          ? 'Limite SMS atteinte (HTTP 429).'
+          ? 'Trop de demandes de code. Patientez avant de réessayer.'
           : err?.message || "Impossible d'envoyer le code OTP."
       );
     } finally {
@@ -159,25 +159,31 @@ export function App() {
     } catch (err: any) {
       setAuthError(
         err?.status === 429
-          ? 'Code bloqué après 3 tentatives erronées (HTTP 429).'
-          : 'Code SMS OTP invalide ou expiré (HTTP 401).'
+          ? 'Trop de codes incorrects. Demandez un nouveau code plus tard.'
+          : 'Code SMS invalide ou expiré.'
       );
     } finally {
       setAuthLoading(false);
     }
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
     const refreshToken =
       localStorage.getItem('remarket.refresh_token') ??
       localStorage.getItem('refresh_token');
+    let revokeFailed = false;
     if (refreshToken) {
-      void httpClient
-        .post('/auth/logout', { refresh_token: refreshToken })
-        .catch(() => undefined);
+      try {
+        await httpClient.post('/auth/logout', { refresh_token: refreshToken });
+      } catch {
+        revokeFailed = true;
+      }
     }
     clearAuthTokens();
     setToken(null);
+    if (revokeFailed) {
+      setAuthError('Vous êtes déconnecté, mais la révocation de la session côté serveur a échoué.');
+    }
   };
 
   if (!token) {
@@ -196,8 +202,8 @@ export function App() {
                 <p className="text-xs text-[#667085]">Espace opérations</p>
               </div>
             </div>
-            <span className="rounded-full bg-[#EEF4FF] px-2.5 py-1 font-mono text-[10px] font-semibold text-[#2459C4]">
-              JWT RS256
+            <span className="rounded-full bg-[#EEF4FF] px-2.5 py-1 text-[10px] font-semibold text-[#2459C4]">
+              Espace sécurisé
             </span>
           </div>
 
@@ -242,19 +248,28 @@ export function App() {
                 onChange={(e) => setEmail(e.target.value)}
               />
               <TextField
-                type="password"
+                type={passwordVisible ? 'text' : 'password'}
                 label="Mot de passe"
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                className="pr-20"
               />
+              <button
+                type="button"
+                onClick={() => setPasswordVisible((visible) => !visible)}
+                aria-label={passwordVisible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                className="text-xs font-semibold text-blue-700 underline underline-offset-2"
+              >
+                {passwordVisible ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+              </button>
               <Button
                 type="submit"
                 disabled={authLoading}
                 loading={authLoading}
                 className="w-full"
               >
-                Se connecter (POST /v1/auth/login)
+                Se connecter
               </Button>
             </form>
           ) : (
@@ -273,7 +288,7 @@ export function App() {
                 variant="secondary"
                 className="w-full"
               >
-                Envoyer code SMS (POST /v1/auth/otp/request)
+                Envoyer un code SMS
               </Button>
               {otpSent && (
                 <form onSubmit={handleVerifyOtp} className="space-y-3 pt-2">
@@ -309,7 +324,6 @@ export function App() {
       activeRoute={route}
       onNavigate={navigate}
       userRole={primaryRole}
-      userSub={claims?.sub ?? null}
       onLogout={handleLogout}
     >
       {!hasRouteAccess ? (
@@ -319,7 +333,7 @@ export function App() {
           aria-labelledby="access-denied-title"
         >
           <p className="font-mono text-xs font-semibold uppercase tracking-wide text-danger">
-            HTTP 403
+            Accès limité
           </p>
           <h1 id="access-denied-title" className="mt-2 text-xl font-semibold text-ink">
             Accès non autorisé

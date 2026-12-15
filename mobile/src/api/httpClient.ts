@@ -1,4 +1,5 @@
 import { environment } from "../config/environment";
+import { DeviceEventEmitter } from "react-native";
 import { createUuidV4 } from "../utils/format";
 import { deleteStoredValue, getStoredValue, setStoredValue } from "../utils/storage";
 import type { ApiErrorShape, RbacRole } from "../types/models";
@@ -98,12 +99,15 @@ export async function apiRequest<T>(
   const token = await getAccessToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const targetUrl = `${environment.gatewayUrl}${basePath}${path}`;
+  const directPath =
+    path.startsWith("/api/") || path.startsWith("/graphql")
+      ? path
+      : `${basePath}${path}`;
+  const targetUrl = `${environment.gatewayUrl}${directPath}`;
   let response: Response;
   try {
     response = await fetchWithTimeout(targetUrl, { ...init, headers }, environment.timeoutMs);
-  } catch (error) {
-    console.error("[httpClient] Échec réseau sur", targetUrl, error);
+  } catch {
     throw {
       status: 503,
       message: "Impossible de joindre l'API. Vérifiez l'adresse de la passerelle, le réseau et que les services Auth et Gateway sont démarrés.",
@@ -111,11 +115,13 @@ export async function apiRequest<T>(
     } satisfies ApiErrorShape;
   }
 
-  if (response.status === 401) {
+  if (response.status === 401 && !path.includes("/auth/")) {
     const refreshed = await refreshAccessToken();
     if (!refreshed) {
       await deleteStoredValue("remarket.access_token");
       await deleteStoredValue("remarket.refresh_token");
+      await deleteStoredValue("remarket.roles");
+      DeviceEventEmitter.emit("remarket:session-expired");
       throw { status: 401, message: "Session expirée ou code invalide" } satisfies ApiErrorShape;
     }
     headers.set("Authorization", `Bearer ${refreshed}`);
@@ -123,14 +129,20 @@ export async function apiRequest<T>(
   }
 
   if (!response.ok) {
-    let payload: { message?: string; detail?: string; code?: string } = {};
+    let payload: { message?: unknown; detail?: unknown; code?: unknown } = {};
     try {
       payload = await response.json();
     } catch {}
+    const message =
+      typeof payload.message === "string"
+        ? payload.message
+        : typeof payload.detail === "string"
+          ? payload.detail
+          : response.statusText || "La requête a échoué.";
     throw {
       status: response.status,
-      code: payload.code,
-      message: payload.message || payload.detail || response.statusText,
+      code: typeof payload.code === "string" ? payload.code : undefined,
+      message,
       retryAfterSeconds: Number(response.headers.get("Retry-After") || 0) || undefined,
     } satisfies ApiErrorShape;
   }

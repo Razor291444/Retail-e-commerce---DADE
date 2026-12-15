@@ -10,18 +10,16 @@ interface OrderItemSummary {
 }
 
 interface OrderRecord {
-  id: string;
-  channel?: 'B2C' | 'B2B_TERROIR';
+  id: number;
+  customer_id?: number;
   total_cents: number;
   status:
-    | 'created'
-    | 'stock_reserved'
-    | 'paid'
-    | 'preparing'
-    | 'delivered'
-    | 'payment_failed'
-    | 'cancelled';
-  idempotency_key: string;
+    | 'PENDING'
+    | 'PAID'
+    | 'PREPARING'
+    | 'DELIVERED'
+    | 'PAYMENT_FAILED'
+    | 'CANCELLED';
   created_at: string;
   items?: OrderItemSummary[];
 }
@@ -30,26 +28,36 @@ const STATUS_META: Record<
   OrderRecord['status'],
   { label: string; badgeClass: string }
 > = {
-  created: { label: 'Créée', badgeClass: 'bg-[#E5E7EB] text-[#374151]' },
-  stock_reserved: {
-    label: 'Stock réservé',
-    badgeClass: 'bg-[#DBEAFE] text-[#1D4ED8]',
-  },
-  paid: { label: 'Payée', badgeClass: 'bg-[#DCFCE7] text-[#15803D]' },
-  preparing: {
+  PENDING: { label: 'En cours', badgeClass: 'bg-[#E5E7EB] text-[#374151]' },
+  PAID: { label: 'Payée', badgeClass: 'bg-[#DCFCE7] text-[#15803D]' },
+  PREPARING: {
     label: 'En préparation',
     badgeClass: 'bg-[#DBEAFE] text-[#1D4ED8]',
   },
-  delivered: { label: 'Livrée', badgeClass: 'bg-[#E5E7EB] text-[#374151]' },
-  payment_failed: {
+  DELIVERED: { label: 'Livrée', badgeClass: 'bg-[#E5E7EB] text-[#374151]' },
+  PAYMENT_FAILED: {
     label: 'Paiement refusé (Stock rendu)',
     badgeClass: 'bg-[#FEE2E2] text-[#B91C1C]',
   },
-  cancelled: { label: 'Annulée', badgeClass: 'bg-[#FEE2E2] text-[#B91C1C]' },
+  CANCELLED: { label: 'Annulée', badgeClass: 'bg-[#FEE2E2] text-[#B91C1C]' },
 };
 
 const formatEur = (cents: number) =>
   (cents / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+
+function getOrderErrorMessage(error: unknown, fallback: string): string {
+  const status =
+    typeof error === 'object' && error !== null && 'status' in error &&
+    typeof error.status === 'number' ? error.status : undefined;
+  if (status === 401) return 'Votre session a expiré. Reconnectez-vous.';
+  if (status === 403) return 'Votre compte ne permet pas de consulter ou modifier ces commandes.';
+  if (status === 404) return 'Cette commande est introuvable.';
+  if (status === 409) return 'Cette transition n’est pas autorisée pour le statut actuel.';
+  if (status === 422) return 'Les informations envoyées ne sont pas valides.';
+  if (status === 429) return 'Trop de requêtes. Patientez avant de réessayer.';
+  if (status && status >= 500) return 'Le service Commandes est temporairement indisponible.';
+  return fallback;
+}
 
 export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
   userRole = null,
@@ -67,59 +75,48 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const query =
-        statusFilter !== 'all'
-          ? `?status=${encodeURIComponent(statusFilter)}`
-          : '';
-      const data = await httpClient.get<
-        OrderRecord[] | { items: OrderRecord[] }
-      >(`/orders${query}`);
-      setOrders(Array.isArray(data) ? data : data.items ?? []);
+      const data = await httpClient.get<OrderRecord[]>('/api/orders?limit=200');
+      setOrders(data);
     } catch (err: any) {
-      setErrorMsg(
-        err?.status === 403
-          ? 'Accès refusé (403) : rôle admin, analyst ou logistics requis.'
-          : err?.status === 503
-          ? 'Service Commandes temporairement indisponible (HTTP 503).'
-          : err?.message || 'Erreur lors du chargement des commandes.'
-      );
+      setOrders([]);
+      setErrorMsg(getOrderErrorMessage(err, 'Impossible de charger les commandes.'));
     } finally {
       setLoading(false);
     }
-  }, [statusFilter]);
+  }, []);
 
   useEffect(() => {
     fetchOrders();
   }, [fetchOrders]);
 
-  const handleInspectOrder = async (orderId: string) => {
+  const handleInspectOrder = async (orderId: number) => {
     try {
-      const detail = await httpClient.get<OrderRecord>(`/orders/${orderId}`);
+      const detail = await httpClient.get<OrderRecord>(`/api/orders/${orderId}`);
       setSelectedOrder(detail);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Impossible de charger le détail.');
+      setErrorMsg(getOrderErrorMessage(err, 'Impossible de charger le détail.'));
     }
   };
 
   const handleAdvanceStatus = async (
-    orderId: string,
-    nextStatus: 'preparing' | 'delivered'
+    orderId: number,
+    nextStatus: 'PREPARING' | 'DELIVERED'
   ) => {
     try {
-      await httpClient.patch(`/orders/${orderId}/status`, {
+      await httpClient.patch(`/api/orders/${orderId}/status`, {
         status: nextStatus,
       });
       await fetchOrders();
     } catch (err: any) {
-      setErrorMsg(
-        err?.status === 403
-          ? 'Action refusée (403) : réservée aux rôles admin et logistics.'
-          : err?.message || 'Échec de mise à jour du statut.'
-      );
+      setErrorMsg(getOrderErrorMessage(err, 'Échec de mise à jour du statut.'));
     }
   };
 
-  const failedOrders = orders.filter((o) => o.status === 'payment_failed');
+  const displayedOrders =
+    statusFilter === 'all'
+      ? orders
+      : orders.filter((order) => order.status === statusFilter);
+  const failedOrders = orders.filter((o) => o.status === 'PAYMENT_FAILED');
 
   return (
     <div className="space-y-5">
@@ -130,10 +127,10 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
             Flux de commandes
           </div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#172033]">
-            Commandes &amp; Orchestration Saga
+            Commandes
           </h1>
           <p className="mt-1 text-sm text-[#667085]">
-            PostgreSQL (schéma orders) · API REST /v1/orders
+            Suivi et traitement des commandes
           </p>
         </div>
 
@@ -143,25 +140,31 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
           className="field"
         >
           <option value="all">Tous les statuts</option>
-          <option value="paid">Payées (paid)</option>
-          <option value="preparing">En préparation</option>
-          <option value="delivered">Livrées</option>
-          <option value="payment_failed">Paiement refusé (Saga)</option>
+          <option value="PAID">Payées</option>
+          <option value="PREPARING">En préparation</option>
+          <option value="DELIVERED">Livrées</option>
+          <option value="PAYMENT_FAILED">Paiement refusé</option>
         </select>
       </div>
 
       {failedOrders.length > 0 && (
         <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs text-[#991B1B]">
-          <strong>Compensation Saga active :</strong> {failedOrders.length}{' '}
-          commande(s) dépassant le plafond de 200,00 € ont été refusées par
-          Paiement (HTTP 422). Le stock réservé a été automatiquement libéré via{' '}
-          <code>POST /v1/inventory/release</code>.
+          <strong>Commandes refusées :</strong> {failedOrders.length}{' '}
+          transaction(s) de paiement refusée(s); la réservation de stock a été annulée.
         </div>
       )}
 
       {errorMsg && (
-        <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs text-[#991B1B]">
+        <div className="flex items-center justify-between gap-4 rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs text-[#991B1B]" role="alert">
           {errorMsg}
+          <button
+            type="button"
+            onClick={() => void fetchOrders()}
+            disabled={loading}
+            className="font-semibold underline disabled:opacity-50"
+          >
+            Réessayer
+          </button>
         </div>
       )}
 
@@ -170,10 +173,8 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
           <thead>
             <tr className="border-b border-[#E2E4E9] text-xs text-[#6B7280]">
               <th className="px-4 py-3">Réf.</th>
-              <th className="px-4 py-3">Canal</th>
               <th className="px-4 py-3">Montant</th>
-              <th className="px-4 py-3">Statut Saga</th>
-              <th className="px-4 py-3">Idempotency-Key</th>
+              <th className="px-4 py-3">Statut</th>
               <th className="px-4 py-3">Date</th>
               <th className="px-4 py-3 text-right">Actions</th>
             </tr>
@@ -181,18 +182,24 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
           <tbody className="divide-y divide-[#F1F2F4]">
             {loading ? (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-[#6B7280]">
-                  Chargement des commandes depuis /v1/orders...
+                <td colSpan={5} className="px-4 py-8 text-center text-[#6B7280]">
+                  Chargement des commandes…
                 </td>
               </tr>
-            ) : orders.length === 0 ? (
+            ) : errorMsg ? (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-[#6B7280]">
-                  Aucune commande enregistrée pour ce filtre.
+                <td colSpan={5} className="px-4 py-8 text-center text-[#991B1B]">
+                  Données des commandes indisponibles.
+                </td>
+              </tr>
+            ) : displayedOrders.length === 0 ? (
+              <tr>
+                <td colSpan={5} className="px-4 py-8 text-center text-[#6B7280]">
+                  Aucune commande ne correspond à ce filtre.
                 </td>
               </tr>
             ) : (
-              orders.map((ord) => {
+              displayedOrders.map((ord) => {
                 const meta = STATUS_META[ord.status] ?? {
                   label: ord.status,
                   badgeClass: 'bg-[#E5E7EB]',
@@ -200,18 +207,7 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
                 return (
                   <tr key={ord.id} className="data-row">
                     <td className="px-4 py-3 font-mono font-semibold">
-                      #{ord.id.slice(0, 8)}
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                          ord.channel === 'B2B_TERROIR'
-                            ? 'bg-[#DBEAFE] text-[#1D4ED8]'
-                            : 'bg-[#E5E7EB] text-[#374151]'
-                        }`}
-                      >
-                        {ord.channel ?? 'B2C'}
-                      </span>
+                      #{ord.id}
                     </td>
                     <td className="px-4 py-3 font-mono font-semibold">
                       {formatEur(ord.total_cents)}
@@ -222,9 +218,6 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
                       >
                         {meta.label}
                       </span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-xs text-[#6B7280]">
-                      {ord.idempotency_key}
                     </td>
                     <td className="px-4 py-3 text-xs text-[#6B7280]">
                       {new Date(ord.created_at).toLocaleString('fr-FR')}
@@ -238,23 +231,19 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
                         >
                           Détail
                         </button>
-                        {canAdvanceLogistics && ord.status === 'paid' && (
+                        {canAdvanceLogistics && ord.status === 'PAID' && (
                           <button
                             type="button"
-                            onClick={() =>
-                              handleAdvanceStatus(ord.id, 'preparing')
-                            }
+                            onClick={() => handleAdvanceStatus(ord.id, 'PREPARING')}
                             className="rounded-md bg-[#2563EB] px-2.5 py-1 text-xs font-semibold text-white"
                           >
                             Préparer
                           </button>
                         )}
-                        {canAdvanceLogistics && ord.status === 'preparing' && (
+                        {canAdvanceLogistics && ord.status === 'PREPARING' && (
                           <button
                             type="button"
-                            onClick={() =>
-                              handleAdvanceStatus(ord.id, 'delivered')
-                            }
+                            onClick={() => handleAdvanceStatus(ord.id, 'DELIVERED')}
                             className="rounded-md bg-[#16A34A] px-2.5 py-1 text-xs font-semibold text-white"
                           >
                             Livrer
@@ -281,7 +270,7 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
               Commande #{selectedOrder.id}
             </h3>
             <p className="mt-1 text-xs text-[#6B7280]">
-              Lignes immuables figées au moment de la commande (order_items)
+              Articles et prix unitaires enregistrés lors de la commande.
             </p>
             <table className="mt-4 w-full border-collapse text-xs">
               <thead>

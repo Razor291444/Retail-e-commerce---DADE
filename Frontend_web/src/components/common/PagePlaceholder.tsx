@@ -12,7 +12,7 @@ export interface PlaceholderMetric {
 interface PagePlaceholderProps {
   title: string;
   subtitle: string;
-  endpointContract: string;
+  endpointContract?: string;
   statusLabel?: string;
   metrics?: PlaceholderMetric[];
   children?: React.ReactNode;
@@ -35,9 +35,11 @@ export const PagePlaceholder: React.FC<PagePlaceholderProps> = ({
         actions={
           <>
             <StatusBadge status={statusLabel} />
-            <code className="rounded-lg bg-neutral-soft px-3 py-2 font-mono text-[11px] text-neutral">
-              {endpointContract}
-            </code>
+            {endpointContract ? (
+              <code className="rounded-lg bg-neutral-soft px-3 py-2 font-mono text-[11px] text-neutral">
+                {endpointContract}
+              </code>
+            ) : null}
           </>
         }
       />

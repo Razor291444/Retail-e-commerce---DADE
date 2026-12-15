@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -20,25 +20,26 @@ interface CatalogProduct {
   brand?: string | null;
   category?: string | null;
   imageUrl?: string | null;
-  price: number;
-  quantity: number;
-  status: string;
+  priceCents: number;
+  status: 'ACTIVE' | 'INACTIVE';
 }
 
-type CatalogItem = CatalogProduct & { priceCents: number };
+type CatalogItem = CatalogProduct;
 
 export const MOBILE_CATALOG_QUERY = `
-  query MobileCatalog($search: String, $limit: Int!) {
-    products(search: $search, limit: $limit) {
-      productId
-      barcode
-      name
-      brand
-      category
-      imageUrl
-      price
-      quantity
-      status
+  query MobileCatalog($filter: ProductFilter, $limit: Int!, $offset: Int!) {
+    products(filter: $filter, limit: $limit, offset: $offset) {
+      items {
+        productId
+        barcode
+        name
+        brand
+        category
+        imageUrl
+        priceCents
+        status
+      }
+      totalCount
     }
   }
 `;
@@ -51,75 +52,106 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
 }) => {
   const cart = useCart();
   const [items, setItems] = useState<CatalogItem[]>([]);
+  const [categoryOptions, setCategoryOptions] = useState<string[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('Tout');
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const requestId = useRef(0);
 
   const loadCatalog = useCallback(async () => {
+    const activeRequestId = ++requestId.current;
     setLoading(true);
+    setLoadingMore(false);
     setErrorMsg(null);
     try {
-      const data = await graphqlRequest<{ products: CatalogProduct[] }>(
+      const data = await graphqlRequest<{ products: { items: CatalogProduct[]; totalCount: number } }>(
         MOBILE_CATALOG_QUERY,
-        { search: search.trim() || null, limit: 100 },
+        {
+          filter: {
+            search: search.trim() || null,
+            category: category === 'Tout' ? null : category,
+            status: 'ACTIVE',
+          },
+          limit: 100,
+          offset: 0,
+        },
       );
-      setItems(
-        (data.products ?? [])
-          .filter((product) => product.status !== 'inactive')
-          .map((product) => ({
-            ...product,
-            priceCents: Math.round(product.price * 100),
-          })),
-      );
+      if (activeRequestId !== requestId.current) return;
+      setItems(data.products.items);
+      setTotalCount(data.products.totalCount);
+      setOffset(data.products.items.length);
+      if (category === 'Tout') {
+        setCategoryOptions(
+          Array.from(
+            new Set(
+              data.products.items
+                .map((item) => item.category?.trim())
+                .filter((value): value is string => Boolean(value)),
+            ),
+          ).sort((a, b) => a.localeCompare(b, 'fr')),
+        );
+      }
     } catch (err: any) {
+      if (activeRequestId !== requestId.current) return;
       setErrorMsg(
         err?.status === 503
-          ? 'Catalogue momentanément indisponible (HTTP 503).'
-          : err?.message || 'Erreur réseau sur /v1/graphql.',
+          ? 'Le catalogue est momentanément indisponible.'
+          : err?.message || 'Impossible de charger le catalogue.',
       );
+      setItems([]);
+      setTotalCount(0);
     } finally {
-      setLoading(false);
+      if (activeRequestId === requestId.current) setLoading(false);
     }
-  }, [search]);
+  }, [category, search]);
+
+  const loadMore = useCallback(async () => {
+    if (loadingMore || offset >= totalCount) return;
+    const activeRequestId = requestId.current;
+    setLoadingMore(true);
+    try {
+      const data = await graphqlRequest<{
+        products: { items: CatalogProduct[]; totalCount: number };
+      }>(MOBILE_CATALOG_QUERY, {
+        filter: {
+          search: search.trim() || null,
+          category: category === 'Tout' ? null : category,
+          status: 'ACTIVE',
+        },
+        limit: 100,
+        offset,
+      });
+      if (activeRequestId !== requestId.current) return;
+      setItems((current) => [...current, ...data.products.items]);
+      setTotalCount(data.products.totalCount);
+      setOffset((current) => current + data.products.items.length);
+    } catch (err: any) {
+      if (activeRequestId === requestId.current) {
+        setErrorMsg(err?.message || 'Impossible de charger les produits suivants.');
+      }
+    } finally {
+      if (activeRequestId === requestId.current) setLoadingMore(false);
+    }
+  }, [category, loadingMore, offset, search, totalCount]);
 
   useEffect(() => {
     loadCatalog();
   }, [loadCatalog]);
 
-  const categories = useMemo(
-    () => [
-      'Tout',
-      ...Array.from(
-        new Set(
-          items.flatMap((item) => {
-            const value = item.category?.trim();
-            return value ? [value] : [];
-          }),
-        ),
-      ).sort((a, b) => a.localeCompare(b, 'fr')),
-    ],
-    [items],
-  );
-  const visibleItems = useMemo(
-    () =>
-      category === 'Tout'
-        ? items
-        : items.filter((item) => item.category === category),
-    [category, items],
-  );
+  const categories = useMemo(() => ['Tout', ...categoryOptions], [categoryOptions]);
+  const visibleItems = items;
 
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.topBar}>
         <View style={styles.headingRow}>
           <View>
-            <Text style={styles.eyebrow}>MARCHÉ · SÉLECTION DU JOUR</Text>
+            <Text style={styles.eyebrow}>MARCHÉ</Text>
             <Text style={styles.heading}>Le catalogue</Text>
-          </View>
-          <View style={styles.liveBadge}>
-            <View style={styles.liveDot} />
-            <Text style={styles.liveText}>En direct</Text>
           </View>
         </View>
         <Text style={styles.intro}>
@@ -130,7 +162,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
             ⌕
           </Text>
           <TextInput
-            placeholder="Produit, marque ou code-barres"
+            placeholder="Rechercher un produit ou une marque"
             placeholderTextColor="#98A2B3"
             value={search}
             onChangeText={setSearch}
@@ -217,7 +249,8 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
             <View style={styles.listHeading}>
               <Text style={styles.listTitle}>À découvrir</Text>
               <Text style={styles.productCount}>
-                {visibleItems.length} produit{visibleItems.length > 1 ? 's' : ''}
+                {visibleItems.length} affiché{visibleItems.length > 1 ? 's' : ''}
+                {category === 'Tout' ? ` sur ${totalCount}` : ''}
               </Text>
             </View>
           }
@@ -280,11 +313,6 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
                       {item.brand}
                     </Text>
                   )}
-                  <Text style={styles.stock}>
-                    {item.quantity > 0
-                      ? 'Disponible'
-                      : 'Stock non renseigné'}
-                  </Text>
                 </View>
               </Pressable>
               <View style={styles.cardFooter}>
@@ -313,6 +341,20 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
               </View>
             </View>
           )}
+          ListFooterComponent={
+            offset < totalCount ? (
+              <Pressable
+                onPress={() => void loadMore()}
+                disabled={loadingMore}
+                style={styles.loadMoreButton}
+                accessibilityRole="button"
+              >
+                <Text style={styles.loadMoreText}>
+                  {loadingMore ? 'Chargement…' : 'Charger plus de produits'}
+                </Text>
+              </Pressable>
+            ) : null
+          }
         />
       )}
     </SafeAreaView>
@@ -404,6 +446,15 @@ const styles = StyleSheet.create({
   },
   listTitle: { color: '#172033', fontSize: 15, fontWeight: '700' },
   productCount: { color: '#98A2B3', fontSize: 11 },
+  loadMoreButton: {
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#D0D5DD',
+    borderRadius: 12,
+    paddingVertical: 12,
+    marginVertical: 12,
+  },
+  loadMoreText: { color: '#344054', fontSize: 12, fontWeight: '700' },
   card: {
     backgroundColor: '#FFFFFF',
     borderRadius: 17,

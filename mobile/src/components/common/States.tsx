@@ -19,7 +19,7 @@ export function ErrorState({ error, onRetry, onLogin }: { error: ApiErrorShape |
   const status = "status" in error ? error.status : undefined;
   let message = error.message;
   if (status && [401, 403, 409, 422, 429, 503].includes(status)) message = mapApiError(status);
-  return <View style={styles.error} accessibilityRole="alert"><Text style={styles.errorTitle}>{status ? `${status} · ` : ""}{message}</Text>{onLogin && status === 401 ? <TouchableOpacity onPress={onLogin}><Text style={styles.link}>Retour à la connexion</Text></TouchableOpacity> : onRetry ? <TouchableOpacity onPress={onRetry}><Text style={styles.link}>Réessayer</Text></TouchableOpacity> : null}</View>;
+  return <View style={styles.error} accessibilityRole="alert"><Text style={styles.errorTitle}>{message}</Text>{onLogin && status === 401 ? <TouchableOpacity onPress={onLogin}><Text style={styles.link}>Retour à la connexion</Text></TouchableOpacity> : onRetry ? <TouchableOpacity onPress={onRetry}><Text style={styles.link}>Réessayer</Text></TouchableOpacity> : null}</View>;
 }
 export function EmptyState({ title, action, onAction }: { title: string; action: string; onAction: () => void }) {
   return <View style={styles.center}><Text style={styles.emptyIcon}>∅</Text><Text style={styles.emptyTitle}>{title}</Text><TouchableOpacity onPress={onAction}><Text style={styles.link}>{action}</Text></TouchableOpacity></View>;

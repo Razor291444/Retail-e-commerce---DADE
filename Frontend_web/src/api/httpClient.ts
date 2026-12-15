@@ -19,6 +19,9 @@ const GATEWAY_BASE =
 
 function apiUrl(path: string): string {
   const normalized = path.startsWith("/") ? path : `/${path}`;
+  if (normalized.startsWith("/api/") || normalized.startsWith("/graphql")) {
+    return `${GATEWAY_BASE}${normalized}`;
+  }
   return `${GATEWAY_BASE}/v1${normalized}`;
 }
 
@@ -114,7 +117,7 @@ export async function requestJson<T>(
     const message =
       cause instanceof DOMException && cause.name === "TimeoutError"
         ? "La requête a expiré. Réessayez."
-        : "Service temporairement indisponible (Circuit Breaker ouvert). Vérifiez la Gateway Traefik.";
+        : "Service temporairement indisponible. Vérifiez votre connexion et réessayez.";
     throw new ApiError(message, 503, "NETWORK_ERROR");
   }
 

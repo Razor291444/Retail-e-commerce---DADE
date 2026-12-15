@@ -5,10 +5,10 @@ import type { RootStackParamList, MainTabsParamList } from "../navigation/types"
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { theme } from "../theme/tokens";
-import { demoProducts } from "../api/demo";
 import { Card } from "../components/common/Card";
 import { EmptyState, SubmitButton } from "../components/common/States";
-import { NutritionTable100g, NutriScoreBadge, TerroirB2bTierCard, StatusPill, OrderSagaTimeline } from "../components/domain/DomainComponents";
+import { StatusBadge } from "../components/common/StatusBadge";
+import { StatusPill } from "../components/domain/DomainComponents";
 import { formatCentsToEur } from "../utils/format";
 import { useCart } from "../store/CartContext";
 import { clearOrderIdempotencyKey, getOrCreateOrderIdempotencyKey } from "../api/idempotency";
@@ -62,39 +62,148 @@ export function AlertsScreen() {
   return <ScrollView style={styles.page}><Text style={styles.title}>Alertes en temps réel</Text>{error ? <Text style={styles.warning}>{error}</Text> : null}{alerts.length ? alerts.map((alert) => <Card key={alert.id}><Text style={styles.name}>{alert.title}</Text><Text style={styles.muted}>{alert.message}</Text><Text style={styles.alertMeta}>{alert.source} · {new Date(alert.occurred_at).toLocaleString()}</Text><Text style={alert.severity === "critical" ? styles.warning : styles.alertSeverity}>{alert.severity.toUpperCase()}</Text></Card>) : !error ? <Text style={styles.muted}>Aucune alerte active.</Text> : null}</ScrollView>;
 }
 
-export function ProductDetailScreen({ route }: NativeStackScreenProps<RootStackParamList, "ProductDetail">) {
-  const cart = useCart();
-  const product = demoProducts.find((item) => item.productId === route.params.productId) || demoProducts[0];
-  return <ScrollView style={styles.page}><Text style={styles.title}>{product.name}</Text><NutriScoreBadge score={product.nutriscore} /><Text style={styles.price}>{formatCentsToEur(product.priceCents)}</Text><Text style={styles.muted}>Disponibilité : {product.stockQuantity || 18} unités</Text><Text style={styles.muted}>Allergènes : {product.allergens?.join(", ") || "Voir Open Food Facts"}</Text><NutritionTable100g nutrition={product.nutrition100g} allergens={product.allergens} />{product.terroirB2b && <TerroirB2bTierCard {...product.terroirB2b} />}<TouchableOpacity style={styles.button} onPress={() => cart.add(product)}><Text style={styles.buttonText}>Ajouter au panier</Text></TouchableOpacity></ScrollView>;
-}
-
 export function CheckoutScreen() {
   const cart = useCart();
   const [loading, setLoading] = useState(false);
   const [key, setKey] = useState("");
-  const [message, setMessage] = useState("");
+  const [message, setMessage] = useState<string | null>(null);
+  const [retryable, setRetryable] = useState(false);
+  const [completedOrderId, setCompletedOrderId] = useState<number | null>(null);
+
   async function pay() {
+    if (!cart.items.length || loading) return;
     setLoading(true);
-    const idempotencyKey = key || await getOrCreateOrderIdempotencyKey();
-    setKey(idempotencyKey);
+    setMessage(null);
+    setRetryable(false);
     try {
-      await sendClickstreamEvent("CHECKOUT_STARTED");
-      await apiRequest("/orders", { method: "POST", body: JSON.stringify({ customer_id: 1, items: cart.items.map((item) => ({ product_id: item.product.productId, quantity: item.quantity, unit_price_cents: item.product.priceCents })) }) }, idempotencyKey);
+      const idempotencyKey = key || await getOrCreateOrderIdempotencyKey();
+      setKey(idempotencyKey);
+      void sendClickstreamEvent("CHECKOUT_STARTED");
+      const created = await apiRequest<{ id: number }>("/api/orders", {
+        method: "POST",
+        body: JSON.stringify({
+          items: cart.items.map((item) => ({
+            product_id: item.product.productId,
+            quantity: item.quantity,
+          })),
+        }),
+      }, idempotencyKey);
       await clearOrderIdempotencyKey(201);
-      setMessage("Commande confirmée");
+      setCompletedOrderId(created.id);
+      setKey("");
       cart.clear();
     } catch (cause) {
-      const error = cause as { status?: number; message?: string };
-      if (error.status === 409 || error.status === 422) await clearOrderIdempotencyKey(error.status);
-      setMessage(error.message || "Paiement ou réservation impossible");
+      const status =
+        typeof cause === "object" && cause !== null && "status" in cause &&
+        typeof cause.status === "number" ? cause.status : undefined;
+      if (status === 409 || status === 422) {
+        await clearOrderIdempotencyKey(status);
+        setKey("");
+      }
+      if (status === 401) {
+        setMessage("Votre session a expiré. Reconnectez-vous pour continuer.");
+      } else if (status === 403) {
+        setMessage("Ce compte ne permet pas de passer une commande.");
+      } else if (status === 409) {
+        setMessage("Le stock ou le catalogue a changé. Vérifiez votre panier.");
+      } else if (status === 422) {
+        setMessage("La commande ne peut pas être traitée. Vérifiez les produits et les quantités.");
+      } else {
+        setMessage("La confirmation n’a pas abouti. Vous pouvez réessayer sans risque de doublon.");
+        setRetryable(true);
+      }
+    } finally {
+      setLoading(false);
     }
-    finally { setLoading(false); }
   }
-  return <ScrollView style={styles.page}><Text style={styles.title}>Checkout</Text><Text style={styles.total}>Total : {formatCentsToEur(cart.totalCents)}</Text>{key && <Text style={styles.muted}>Idempotency-Key : {key}</Text>}<Card><OrderSagaTimeline status={cart.totalCents > 20000 ? "PAYMENT_FAILED" : "PENDING"} /></Card>{message && <Text style={styles.warning}>{message}</Text>}<SubmitButton label="Payer" loading={loading} disabled={!cart.items.length} onPress={() => void pay()} /></ScrollView>;
+  return (
+    <ScrollView style={styles.page}>
+      <Text style={styles.title}>Finaliser la commande</Text>
+      <Text style={styles.total}>Total : {formatCentsToEur(cart.totalCents)}</Text>
+      {message ? <Text style={styles.warning} accessibilityRole="alert">{message}</Text> : null}
+      {completedOrderId !== null ? (
+        <Card>
+          <Text style={styles.name}>Commande #{completedOrderId} confirmée.</Text>
+        </Card>
+      ) : (
+        <SubmitButton
+          label={retryable ? "Réessayer la confirmation" : "Confirmer la commande"}
+          loading={loading}
+          disabled={!cart.items.length}
+          onPress={() => void pay()}
+        />
+      )}
+    </ScrollView>
+  );
 }
 
 export function OrderTrackingScreen({ route }: NativeStackScreenProps<RootStackParamList, "OrderTracking">) {
   const orderId = route.params.orderId;
-  return <ScrollView style={styles.page}><Text style={styles.title}>Commande #{orderId}</Text><Card><Text style={styles.muted}>Lignes immuables · unit_price_cents figé à l'achat</Text><Text style={styles.name}>Pommes du verger local</Text><Text style={styles.price}>2 × {formatCentsToEur(299)}</Text></Card><OrderSagaTimeline status="DELIVERED" /></ScrollView>;
+  const [order, setOrder] = useState<{
+    id: number;
+    status: string;
+    total_cents: number;
+    created_at: string;
+    items: { product_id: number; product_name: string; quantity: number; unit_price_cents: number }[];
+  } | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+    void apiRequest<typeof order>(`/api/orders/${orderId}`)
+      .then((result) => {
+        if (active) setOrder(result);
+      })
+      .catch((cause: unknown) => {
+        if (!active) return;
+        const status =
+          typeof cause === "object" && cause !== null && "status" in cause &&
+          typeof cause.status === "number" ? cause.status : undefined;
+        setError(
+          status === 401 ? "Votre session a expiré. Reconnectez-vous."
+          : status === 403 ? "Vous ne pouvez pas consulter cette commande."
+          : status === 404 ? "Cette commande est introuvable."
+          : "Impossible de charger le suivi de la commande.",
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [orderId]);
+
+  return (
+    <ScrollView style={styles.page}>
+      <Text style={styles.title}>Commande #{orderId}</Text>
+      {loading ? <Text style={styles.muted}>Chargement du suivi…</Text> : null}
+      {error ? <Text style={styles.warning} accessibilityRole="alert">{error}</Text> : null}
+      {order ? (
+        <>
+          <Card>
+            <View style={styles.orderHeader}>
+              <StatusBadge status={order.status} />
+              <Text style={styles.price}>{formatCentsToEur(order.total_cents)}</Text>
+            </View>
+            <Text style={styles.muted}>
+              {new Date(order.created_at).toLocaleString("fr-FR")}
+            </Text>
+          </Card>
+          {order.items.map((item, index) => (
+            <Card key={`${item.product_id}-${index}`}>
+              <Text style={styles.name}>{item.product_name}</Text>
+              <Text style={styles.muted}>
+                {item.quantity} × {formatCentsToEur(item.unit_price_cents)}
+              </Text>
+            </Card>
+          ))}
+        </>
+      ) : null}
+    </ScrollView>
+  );
 }
-const styles = StyleSheet.create({ page: { flex: 1, backgroundColor: theme.bg, padding: 16 }, title: { fontSize: 24, color: theme.ink, fontWeight: "700", marginBottom: 16 }, name: { color: theme.ink, fontWeight: "700" }, price: { fontFamily: theme.fontMono, fontWeight: "700", marginTop: 6 }, muted: { color: theme.muted }, alertMeta: { color: theme.muted, fontSize: 12, marginTop: 8 }, alertSeverity: { color: theme.accent, fontWeight: "700", marginTop: 6 }, camera: { flex: 1, borderRadius: theme.radius.md }, input: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.line, borderRadius: theme.radius.md, padding: 12, marginVertical: 12 }, button: { backgroundColor: theme.accent, borderRadius: theme.radius.md, padding: 14, alignItems: "center", marginVertical: 8 }, buttonText: { color: "#FFF", fontWeight: "700" }, quantity: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", marginTop: 8 }, quantityButton: { fontSize: 24, color: theme.accent, paddingHorizontal: 12 }, quantityText: { fontFamily: theme.fontMono }, warning: { color: theme.warn, backgroundColor: theme.warnBg, padding: 12, borderRadius: theme.radius.md, marginVertical: 8 }, total: { fontFamily: theme.fontMono, fontWeight: "700", fontSize: 18, marginVertical: 10 } });
+const styles = StyleSheet.create({ page: { flex: 1, backgroundColor: theme.bg, padding: 16 }, title: { fontSize: 24, color: theme.ink, fontWeight: "700", marginBottom: 16 }, name: { color: theme.ink, fontWeight: "700" }, price: { fontFamily: theme.fontMono, fontWeight: "700", marginTop: 6 }, muted: { color: theme.muted }, orderHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }, alertMeta: { color: theme.muted, fontSize: 12, marginTop: 8 }, alertSeverity: { color: theme.accent, fontWeight: "700", marginTop: 6 }, camera: { flex: 1, borderRadius: theme.radius.md }, input: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.line, borderRadius: theme.radius.md, padding: 12, marginVertical: 12 }, button: { backgroundColor: theme.accent, borderRadius: theme.radius.md, padding: 14, alignItems: "center", marginVertical: 8 }, buttonText: { color: "#FFF", fontWeight: "700" }, quantity: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", marginTop: 8 }, quantityButton: { fontSize: 24, color: theme.accent, paddingHorizontal: 12 }, quantityText: { fontFamily: theme.fontMono }, warning: { color: theme.warn, backgroundColor: theme.warnBg, padding: 12, borderRadius: theme.radius.md, marginVertical: 8 }, total: { fontFamily: theme.fontMono, fontWeight: "700", fontSize: 18, marginVertical: 10 } });

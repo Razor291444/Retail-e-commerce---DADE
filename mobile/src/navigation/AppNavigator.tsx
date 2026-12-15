@@ -1,4 +1,5 @@
 import React from "react";
+import { Alert, Pressable, Text } from "react-native";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
@@ -19,6 +20,17 @@ const Tabs = createBottomTabNavigator<MainTabsParamList>();
 const Root = createNativeStackNavigator<RootStackParamList>();
 
 function MainTabs() {
+  const { logout } = useAuth();
+  const handleLogout = async () => {
+    try {
+      await logout();
+    } catch {
+      Alert.alert(
+        "Déconnexion effectuée",
+        "La session locale a été effacée, mais sa révocation côté serveur a échoué.",
+      );
+    }
+  };
   return (
     <Tabs.Navigator
       sceneContainerStyle={{ backgroundColor: theme.bg }}
@@ -27,6 +39,16 @@ function MainTabs() {
         headerTintColor: theme.ink,
         headerTitleStyle: { fontWeight: '700' },
         headerShadowVisible: false,
+        headerRight: () => (
+          <Pressable
+            onPress={() => void handleLogout()}
+            accessibilityRole="button"
+            accessibilityLabel="Se déconnecter"
+            hitSlop={10}
+          >
+            <Text style={{ color: theme.accent, fontWeight: "700" }}>Déconnexion</Text>
+          </Pressable>
+        ),
         tabBarActiveTintColor: theme.accent,
         tabBarInactiveTintColor: theme.subtle,
         tabBarStyle: {

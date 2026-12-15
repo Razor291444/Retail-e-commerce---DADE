@@ -36,7 +36,7 @@ function toTokenPair(response: AuthResponse): TokenPair {
 export const LoginScreen: React.FC = () => {
   const { login } = useAuth();
   const [mode, setMode] = useState<'password' | 'otp'>('password');
-  const [email, setEmail] = useState('customer@market.test');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('+33612345678');
   const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
@@ -69,9 +69,9 @@ export const LoginScreen: React.FC = () => {
     } catch (err: any) {
       setErrorMsg(
         err?.status === 401
-          ? 'Email ou mot de passe incorrect (HTTP 401).'
+          ? 'Email ou mot de passe incorrect.'
           : err?.status === 429
-          ? 'Trop de tentatives (HTTP 429). Patientez avant de réessayer.'
+          ? 'Trop de tentatives. Patientez avant de réessayer.'
           : err?.message || 'Service Authentification inaccessible.'
       );
     } finally {
@@ -91,7 +91,7 @@ export const LoginScreen: React.FC = () => {
     } catch (err: any) {
       setErrorMsg(
         err?.status === 429
-          ? 'Trop de demandes SMS (HTTP 429).'
+          ? 'Trop de demandes de code. Patientez avant de réessayer.'
           : err?.message || "Échec d'envoi du code SMS."
       );
     } finally {
@@ -114,8 +114,8 @@ export const LoginScreen: React.FC = () => {
     } catch (err: any) {
       setErrorMsg(
         err?.status === 429
-          ? 'HTTP 429 : Code OTP bloqué après 3 tentatives erronées.'
-          : 'HTTP 401 : Code OTP invalide ou expiré.'
+          ? 'Trop de codes incorrects. Demandez un nouveau code plus tard.'
+          : 'Code SMS invalide ou expiré.'
       );
     } finally {
       setLoading(false);
@@ -126,7 +126,7 @@ export const LoginScreen: React.FC = () => {
     <SafeAreaView style={styles.safe}>
       <View style={styles.header}>
         <Text style={styles.brand}>Market Mobile</Text>
-        <Text style={styles.badge}>JWT RS256</Text>
+        <Text style={styles.badge}>Votre espace marché</Text>
       </View>
 
       <View style={styles.card}>
@@ -174,6 +174,7 @@ export const LoginScreen: React.FC = () => {
             <TextField
               label="Mot de passe"
               secureTextEntry
+              revealable
               value={password}
               onChangeText={setPassword}
             />

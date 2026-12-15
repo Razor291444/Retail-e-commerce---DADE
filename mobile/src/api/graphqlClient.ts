@@ -1,33 +1,29 @@
 import { environment } from "../config/environment";
 import { apiRequest } from "./httpClient";
 
-export const GET_CATALOG_CURSOR = `
-  query GetCatalog($first: Int!, $after: String, $category: String, $search: String, $onlyB2b: Boolean) {
-    catalog(first: $first, after: $after, category: $category, search: $search, onlyB2b: $onlyB2b) {
-      pageInfo { hasNextPage endCursor }
-      edges { node { productId barcode name category priceCents status nutriscore terroirB2b } }
-    }
-  }
-`;
-
-export const GET_PRODUCT_BY_BARCODE = `
-  query ProductByBarcode($barcode: String!) {
-    productByBarcode(barcode: $barcode) {
-      productId barcode name category priceCents status nutriscore stockQuantity
-      allergens nutrition100g terroirB2b
-    }
-  }
-`;
-
 export async function graphqlRequest<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  const graphqlSuffix = "/graphql";
-  const basePath = environment.graphqlPath.endsWith(graphqlSuffix)
-    ? environment.graphqlPath.slice(0, -graphqlSuffix.length)
-    : environment.restBasePath;
-  const payload = await apiRequest<{ data?: T; errors?: { message: string }[] }>("/graphql", {
+  const graphqlPath = environment.graphqlPath.replace(
+    /^\/v1(?=\/graphql(?:$|\/))/,
+    "",
+  );
+  const payload = await apiRequest<{
+    data?: T;
+    errors?: { message: string; extensions?: { code?: string } }[];
+  }>(graphqlPath, {
     method: "POST",
     body: JSON.stringify({ query, variables }),
-  }, undefined, basePath);
-  if (payload.errors?.length) throw new Error(payload.errors[0].message || "Erreur GraphQL");
+  }, undefined, "");
+  if (payload.errors?.length) {
+    const error = payload.errors[0];
+    const code = error.extensions?.code;
+    const status =
+      code === "UNAUTHENTICATED" ? 401
+      : code === "FORBIDDEN" ? 403
+      : code === "NOT_FOUND" ? 404
+      : code === "CONFLICT" ? 409
+      : code === "VALIDATION_ERROR" ? 422
+      : 400;
+    throw Object.assign(new Error(error.message || "Erreur GraphQL"), { status, code });
+  }
   return payload.data as T;
 }

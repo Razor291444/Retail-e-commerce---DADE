@@ -1,4 +1,5 @@
 import React, { createContext, ReactNode, useContext, useEffect, useState } from "react";
+import { DeviceEventEmitter } from "react-native";
 import type { RbacRole, TokenPair } from "../types/models";
 import { deleteStoredValue, getStoredValue, setStoredValue } from "../utils/storage";
 import { revokeSession } from "../api/httpClient";
@@ -28,6 +29,10 @@ function parseRoles(value: string | null): RbacRole[] {
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [tokenPair, setTokenPair] = useState<TokenPair | null>(null);
   useEffect(() => {
+    const subscription = DeviceEventEmitter.addListener(
+      "remarket:session-expired",
+      () => setTokenPair(null),
+    );
     void Promise.all([
       getStoredValue("remarket.access_token"),
       getStoredValue("remarket.refresh_token"),
@@ -43,6 +48,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
       }
     });
+    return () => subscription.remove();
   }, []);
   async function login(pair: TokenPair) {
     await setStoredValue("remarket.access_token", pair.accessToken);
@@ -51,13 +57,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setTokenPair(pair);
   }
   async function logout() {
+    let revocationError: unknown;
     try {
       await revokeSession();
-    } finally {
-      await deleteStoredValue("remarket.access_token");
-      await deleteStoredValue("remarket.refresh_token");
-      await deleteStoredValue("remarket.roles");
-      setTokenPair(null);
+    } catch (cause) {
+      revocationError = cause;
+    }
+    const cleared = await Promise.allSettled([
+      deleteStoredValue("remarket.access_token"),
+      deleteStoredValue("remarket.refresh_token"),
+      deleteStoredValue("remarket.roles"),
+    ]);
+    setTokenPair(null);
+    if (revocationError) throw revocationError;
+    if (cleared.some((result) => result.status === "rejected")) {
+      throw new Error("La session locale n’a pas pu être entièrement effacée.");
     }
   }
   return <AuthContext.Provider value={{ tokenPair, role: tokenPair?.role || null, login, logout }}>{children}</AuthContext.Provider>;

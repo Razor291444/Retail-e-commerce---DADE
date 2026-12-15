@@ -23,7 +23,12 @@ export async function graphqlRequest<T>(
     const error = response.errors[0];
     const code = error.extensions?.code;
     const status =
-      code === "FORBIDDEN" ? 403 : code === "CONFLICT" ? 409 : 400;
+      code === "UNAUTHENTICATED" ? 401
+      : code === "FORBIDDEN" ? 403
+      : code === "NOT_FOUND" ? 404
+      : code === "CONFLICT" ? 409
+      : code === "VALIDATION_ERROR" ? 422
+      : 400;
     throw new ApiError(error.message, status, code);
   }
   if (!response.data) {
