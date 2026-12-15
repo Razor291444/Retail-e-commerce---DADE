@@ -180,7 +180,7 @@ services:
 
   kafka-ui:
     image: kafbat/kafka-ui:latest
-    ports: ["8090:8080"]
+    ports: ["18090:8080"]
     environment:
       KAFKA_CLUSTERS_0_NAME: market
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092,kafka-2:9092,kafka-3:9092
@@ -264,9 +264,11 @@ services:
       retries: 20
       start_period: 10s
   auth-service:
-    build: ./Plateforme_API/auth-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: auth-service/Dockerfile
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, JWT_SECRET=change-me-in-production]
-    ports: ["8081:8000"]
+    ports: ["18081:8000"]
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
@@ -286,7 +288,7 @@ services:
       AUTH_EVENTS_TOPIC: ${AUTH_EVENTS_TOPIC:-auth-events}
       MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector:4318/v1/traces
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
-      AUTH_CORS_ALLOWED_ORIGINS: ${AUTH_CORS_ALLOWED_ORIGINS:-http://localhost:8088,http://127.0.0.1:8088,http://localhost:19006,http://127.0.0.1:19006}
+      AUTH_CORS_ALLOWED_ORIGINS: "${AUTH_CORS_ALLOWED_ORIGINS:-http://localhost:8089,http://127.0.0.1:8089,http://10.55.10.227:8089,http://localhost:8088,http://localhost:19006,http://127.0.0.1:19006},http://localhost:5173,http://127.0.0.1:5173,http://172.28.80.1:5173"
       OTP_DELIVERY_URL: ${OTP_DELIVERY_URL:-}
       OTP_DELIVERY_BEARER_TOKEN: ${OTP_DELIVERY_BEARER_TOKEN:-}
       AUTH_SEED_TEST_USERS: ${AUTH_SEED_TEST_USERS:-false}
@@ -361,27 +363,31 @@ services:
       - "traefik.http.middlewares.api-rate-limit.ratelimit.burst=200"
   catalog-service:
     build:
-      context: ./Plateforme_API
-      dockerfile: catalog-service/Dockerfile
+      context: ./Plateforme_API/catalog-service
+      dockerfile: Dockerfile
     environment:
       MONGO_URL: mongodb://${CATALOG_MONGO_USER}:${CATALOG_MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=${MONGO_DB}
       MONGO_DATABASE: ${MONGO_DB}
       MONGO_COLLECTION: catalog
-    ports: ["8082:8000"]
+    ports: ["18082:8000"]
     depends_on: [mongodb]
     labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
   inventory-service:
-    build: ./Plateforme_API/inventory-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: inventory-service/Dockerfile
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
-    ports: ["8083:8000"]
+    ports: ["18083:8000"]
     depends_on:
       analytics-alerts-schema:
         condition: service_completed_successfully
     labels: ["traefik.enable=true", "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)", "traefik.http.services.inventory.loadbalancer.server.port=8000"]
   order-service:
-    build: ./Plateforme_API/order-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: order-service/Dockerfile
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, INVENTORY_URL=http://inventory-service:8000, PAYMENT_URL=http://payment-service:8000]
-    ports: ["8084:8000"]
+    ports: ["18084:8000"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -393,9 +399,11 @@ services:
         condition: service_healthy
     labels: ["traefik.enable=true", "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)", "traefik.http.services.orders.loadbalancer.server.port=8000"]
   payment-service:
-    build: ./Plateforme_API/payment-service
+    build:
+      context: ./Plateforme_API
+      dockerfile: payment-service/Dockerfile
     environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
-    ports: ["8085:8000"]
+    ports: ["18085:8000"]
     depends_on:
       postgres-schema:
         condition: service_completed_successfully
@@ -440,7 +448,7 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
-    ports: ["8086:8000"]
+    ports: ["18086:8000"]
     depends_on:
       analytics-alerts-schema:
         condition: service_completed_successfully
@@ -454,7 +462,7 @@ services:
   traefik:
     image: traefik:v3.2
     command: --api.insecure=true --providers.docker=true --providers.docker.exposedbydefault=false --entrypoints.web.address=:80
-    ports: ["80:80", "8088:8080"]
+    ports: ["80:80", "18088:8080"]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
     depends_on: [auth-service, java-auth-service, catalog-service, inventory-service, order-service, payment-service, java-payment-service]
   frontend:

@@ -50,9 +50,9 @@ Après `docker compose up --build`, les interfaces Swagger directes sont :
 
 | Service | Swagger UI |
 |---|---|
-| Inventory | http://localhost:8083/docs |
-| Orders | http://localhost:8084/docs |
-| Payments | http://localhost:8085/docs |
+| Inventory | http://localhost:18083/docs |
+| Orders | http://localhost:18084/docs |
+| Payments | http://localhost:18085/docs |
 
 1. Sur une base vide, créer un client et un entrepôt de test depuis PowerShell
    (ou utiliser des identifiants déjà présents). Notez les deux IDs retournés :

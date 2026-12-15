@@ -41,15 +41,15 @@ paths:
       description: Chaque service expose le même chemin avec son propre serveur.
       tags: [Health]
       servers:
-        - url: http://localhost:8081
+        - url: http://localhost:18081
           description: Auth local
-        - url: http://localhost:8082
+        - url: http://localhost:18082
           description: Catalogue local
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
-        - url: http://localhost:8084
+        - url: http://localhost:18084
           description: Commandes local
-        - url: http://localhost:8085
+        - url: http://localhost:18085
           description: Paiements local
         - url: http://auth-service:8000
           description: Auth sur le réseau Docker
@@ -82,7 +82,7 @@ paths:
       summary: Créer un compte client
       tags: [Auth]
       servers:
-        - url: http://localhost:8081
+        - url: http://localhost:18081
           description: Auth local
         - url: http://auth-service:8000
           description: Auth sur le réseau Docker
@@ -115,7 +115,7 @@ paths:
       summary: Ouvrir une session
       tags: [Auth]
       servers:
-        - url: http://localhost:8081
+        - url: http://localhost:18081
           description: Auth local
         - url: http://auth-service:8000
           description: Auth sur le réseau Docker
@@ -154,7 +154,7 @@ paths:
         product_id barcode name brand category image_url price quantity } }`
       tags: [Catalog]
       servers:
-        - url: http://localhost:8082
+        - url: http://localhost:18082
           description: Catalogue local
         - url: http://catalog-service:8000
           description: Catalogue sur le réseau Docker
@@ -195,7 +195,7 @@ paths:
       summary: Lister les emplacements de stock
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -223,7 +223,7 @@ paths:
       summary: Créer un emplacement de stock
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -269,7 +269,7 @@ paths:
       summary: Lire le stock d'un produit par entrepôt
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -290,7 +290,7 @@ paths:
       deprecated: true
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -341,7 +341,7 @@ paths:
       summary: Lire un emplacement de stock
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -361,7 +361,7 @@ paths:
       summary: Remplacer ou créer un emplacement de stock
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -391,7 +391,7 @@ paths:
       summary: Modifier partiellement un emplacement de stock
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -421,7 +421,7 @@ paths:
       summary: Supprimer un emplacement sans historique de réservation
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -447,7 +447,7 @@ paths:
         réservation partielle.
       tags: [Inventory]
       servers:
-        - url: http://localhost:8083
+        - url: http://localhost:18083
           description: Inventaire local
         - url: http://inventory-service:8000
           description: Inventaire sur le réseau Docker
@@ -481,7 +481,7 @@ paths:
       summary: Lister et filtrer les commandes
       tags: [Orders]
       servers:
-        - url: http://localhost:8084
+        - url: http://localhost:18084
           description: Commandes local
         - url: http://order-service:8000
           description: Commandes sur le réseau Docker
@@ -519,7 +519,7 @@ paths:
         status_url jusqu'à l'état final.
       tags: [Orders]
       servers:
-        - url: http://localhost:8084
+        - url: http://localhost:18084
           description: Commandes local
         - url: http://order-service:8000
           description: Commandes sur le réseau Docker
@@ -563,7 +563,7 @@ paths:
       summary: Lire une commande et ses lignes
       tags: [Orders]
       servers:
-        - url: http://localhost:8084
+        - url: http://localhost:18084
           description: Commandes local
         - url: http://order-service:8000
           description: Commandes sur le réseau Docker
@@ -593,7 +593,7 @@ paths:
       description: Seules les commandes PENDING peuvent être annulées.
       tags: [Orders]
       servers:
-        - url: http://localhost:8084
+        - url: http://localhost:18084
           description: Commandes local
         - url: http://order-service:8000
           description: Commandes sur le réseau Docker
@@ -634,7 +634,7 @@ paths:
       description: Les lignes de commande sont conservées; seules les commandes PENDING sont annulables.
       tags: [Orders]
       servers:
-        - url: http://localhost:8084
+        - url: http://localhost:18084
           description: Commandes local
         - url: http://order-service:8000
           description: Commandes sur le réseau Docker
@@ -666,7 +666,7 @@ paths:
         différent retourne 409.
       tags: [Payments]
       servers:
-        - url: http://localhost:8085
+        - url: http://localhost:18085
           description: Paiements local
         - url: http://payment-service:8000
           description: Paiements sur le réseau Docker
@@ -713,7 +713,7 @@ paths:
       summary: Lire le paiement d'une commande
       tags: [Payments]
       servers:
-        - url: http://localhost:8085
+        - url: http://localhost:18085
           description: Paiements local
         - url: http://payment-service:8000
           description: Paiements sur le réseau Docker
