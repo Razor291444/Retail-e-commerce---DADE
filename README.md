@@ -497,6 +497,12 @@ identifiants de l'administrateur proviennent de
 par des valeurs locales non partagées. Le flux OTP exige en plus un fournisseur
 configuré via `OTP_DELIVERY_URL`.
 
+Le service `gateway-authz` doit aussi être démarré : il fournit à Traefik les
+middlewares de corrélation, de limitation de débit et de vérification des JWT.
+Si vous démarrez seulement Auth et Traefik, les routeurs concernés restent
+désactivés et renvoient `404`. `docker compose up --build -d` démarre ce service
+avec le reste de la plateforme.
+
 Si un service Java reste `unhealthy`, inspectez `docker compose logs
 java-auth-service` ou `docker compose logs java-payment-service`, l'état des
 clés montées dans `secrets\jwt` et la disponibilité de `java-postgres` /
@@ -536,6 +542,10 @@ npm start
 Scannez le QR code avec Expo Go ou choisissez un simulateur dans le terminal.
 L'adresse d'API configurée par l'application doit être joignable depuis
 l'appareil (sur un téléphone, `localhost` désigne le téléphone, pas le PC).
+Traefik expose l'API sur le port `80` : utilisez l'IP LAN du PC avec
+`http://<IP-DU-PC>` sur un téléphone, ou `http://10.0.2.2` dans l'émulateur
+Android. Redémarrez Expo avec `npx expo start --clear` après modification de
+`mobile/.env`.
 Les tests et le contrôle TypeScript sont `npm test -- --watchAll=false` et
 `npm run typecheck`.
 
