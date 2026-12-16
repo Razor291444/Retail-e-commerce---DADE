@@ -84,14 +84,6 @@ export function ProductDetailScreen({ route }: Props) {
         });
         setImageUrl(result.imageUrl);
         setBrand(result.brand);
-        try {
-          const inventory = await apiRequest<{ available_quantity: number }>(
-            `/api/inventory/${result.productId}`,
-          );
-          if (active) setQuantity(inventory.available_quantity);
-        } catch {
-          if (active) setInventoryError("Le stock de ce produit est indisponible.");
-        }
       } catch (cause: unknown) {
         if (active) {
           setError(
@@ -109,6 +101,34 @@ export function ProductDetailScreen({ route }: Props) {
       active = false;
     };
   }, [route.params.productId]);
+
+  const productId = product?.productId;
+  useEffect(() => {
+    if (productId === undefined) return;
+    let active = true;
+    const refreshStock = async () => {
+      try {
+        const inventory = await apiRequest<{ available_quantity: number }>(
+          `/api/inventory/${productId}`,
+        );
+        if (active) {
+          setQuantity(inventory.available_quantity);
+          setInventoryError(null);
+        }
+      } catch {
+        if (active) {
+          setQuantity(null);
+          setInventoryError("Le stock de ce produit est momentanément indisponible.");
+        }
+      }
+    };
+    void refreshStock();
+    const timer = setInterval(() => void refreshStock(), 15_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [productId]);
 
   return (
     <SafeAreaView style={styles.safe}>

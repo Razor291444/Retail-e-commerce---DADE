@@ -11,6 +11,7 @@ import {
   clearAuthTokens,
   getStoredAccessToken,
   httpClient,
+  refreshStoredSession,
   storeAuthTokens,
 } from './api/httpClient';
 
@@ -168,13 +169,23 @@ export function App() {
   };
 
   const handleLogout = async () => {
-    const refreshToken =
+    const storedRefreshToken =
       localStorage.getItem('remarket.refresh_token') ??
       localStorage.getItem('refresh_token');
     let revokeFailed = false;
-    if (refreshToken) {
+    if (storedRefreshToken) {
       try {
-        await httpClient.post('/auth/logout', { refresh_token: refreshToken });
+        const refreshed = await refreshStoredSession();
+        const currentRefreshToken =
+          localStorage.getItem('remarket.refresh_token') ??
+          localStorage.getItem('refresh_token');
+        if (!refreshed || !currentRefreshToken) {
+          revokeFailed = true;
+        } else {
+          await httpClient.post('/auth/logout', {
+            refresh_token: currentRefreshToken,
+          });
+        }
       } catch {
         revokeFailed = true;
       }

@@ -104,7 +104,7 @@ export function DashboardPage() {
 
   useEffect(() => {
     void fetchDashboard();
-    const timer = window.setInterval(() => void fetchDashboard(), 30_000);
+    const timer = window.setInterval(() => void fetchDashboard(), 15_000);
     return () => window.clearInterval(timer);
   }, [fetchDashboard]);
 
@@ -143,7 +143,7 @@ export function DashboardPage() {
             Vue d’ensemble
           </h1>
           <p className="mt-1 text-xs text-[#667085]">
-            Données issues des services Commandes, Inventaire et Alertes.
+            Données des services Commandes, Inventaire et Alertes, actualisées toutes les 15 secondes.
           </p>
         </div>
         <div className="flex items-center gap-3">

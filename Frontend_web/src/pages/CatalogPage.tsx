@@ -48,6 +48,13 @@ const CREATE_PRODUCT_MUTATION = `
   mutation CreateProduct($input: CreateProductInput!) {
     createProduct(input: $input) {
       productId
+      barcode
+      name
+      brand
+      category
+      imageUrl
+      priceCents
+      status
     }
   }
 `;
@@ -79,7 +86,8 @@ function getErrorMessage(error: unknown, fallback: string): string {
   if (status === 401) return 'Votre session a expiré. Reconnectez-vous.';
   if (status === 403) return 'Votre compte ne permet pas cette action.';
   if (status === 404) return 'Ce produit n’existe plus dans le catalogue.';
-  if (status === 409) return 'Conflit : archivez le produit avant de le supprimer.';
+  if (status === 400) return 'Vérifiez les informations du produit puis réessayez.';
+  if (status === 409) return 'Ce code-barres est déjà utilisé par un autre produit.';
   if (status === 422) return 'Les informations saisies ne sont pas valides.';
   if (status === 429) return 'Trop de requêtes. Patientez avant de réessayer.';
   if (status && status >= 500) return 'Le catalogue est temporairement indisponible.';
@@ -97,6 +105,7 @@ export const CatalogPage: React.FC<{ userRole?: UserRole | null }> = ({
   const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
   const [conflictProduct, setConflictProduct] = useState<CatalogProduct | null>(
     null,
   );
@@ -162,6 +171,8 @@ export const CatalogPage: React.FC<{ userRole?: UserRole | null }> = ({
   );
 
   const openCreateModal = () => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
     setFormName('');
     setFormBarcode('');
     setFormBrand('');
@@ -171,6 +182,8 @@ export const CatalogPage: React.FC<{ userRole?: UserRole | null }> = ({
   };
 
   const openEditModal = (product: CatalogProduct) => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
     setFormName(product.name);
     setFormBarcode(product.barcode);
     setFormBrand(product.brand ?? '');
@@ -181,25 +194,56 @@ export const CatalogPage: React.FC<{ userRole?: UserRole | null }> = ({
 
   const handleSubmitProduct = async (event: React.FormEvent) => {
     event.preventDefault();
+    const name = formName.trim();
+    const barcode = formBarcode.trim();
+    const categoryValue = formCategory.trim();
     const priceCents = Math.round(
       Number.parseFloat(formPriceEur.replace(',', '.')) * 100,
     );
+    if (!name || !categoryValue) {
+      setErrorBanner('Le nom et la catégorie sont obligatoires.');
+      return;
+    }
+    if (!/^[0-9]{8,14}$/.test(barcode)) {
+      setErrorBanner('Le code-barres doit contenir 8 à 14 chiffres.');
+      return;
+    }
     if (!Number.isFinite(priceCents) || priceCents < 0) {
       setErrorBanner('Saisissez un prix valide.');
       return;
     }
     setSubmitting(true);
     setErrorBanner(null);
+    setSuccessBanner(null);
     try {
       const input = {
-        name: formName.trim(),
-        barcode: formBarcode.trim(),
+        name,
+        barcode,
         brand: formBrand.trim() || null,
-        category: formCategory.trim(),
+        category: categoryValue,
         priceCents,
       };
       if (formModal === 'create') {
-        await graphqlClient.request(CREATE_PRODUCT_MUTATION, { input });
+        const result = await graphqlClient.request<{
+          createProduct: CatalogProduct;
+        }>(CREATE_PRODUCT_MUTATION, { input });
+        setProducts([result.createProduct]);
+        setTotalCount(1);
+        setFormModal(null);
+        setSearch(result.createProduct.name);
+        setCategory('');
+        setIncludeInactive(false);
+        setOffset(0);
+        setSuccessBanner('Produit ajouté au catalogue.');
+        if (
+          search === result.createProduct.name &&
+          !category &&
+          !includeInactive &&
+          offset === 0
+        ) {
+          await loadProducts();
+        }
+        return;
       } else if (formModal) {
         await graphqlClient.request(UPDATE_PRODUCT_MUTATION, {
           productId: formModal.productId,
@@ -213,6 +257,7 @@ export const CatalogPage: React.FC<{ userRole?: UserRole | null }> = ({
       }
       setFormModal(null);
       await loadProducts();
+      setSuccessBanner('Modifications enregistrées.');
     } catch (error) {
       setErrorBanner(getErrorMessage(error, 'Impossible d’enregistrer le produit.'));
     } finally {
@@ -315,6 +360,14 @@ export const CatalogPage: React.FC<{ userRole?: UserRole | null }> = ({
               + Nouveau produit
             </button>
           )}
+          {successBanner ? (
+            <div
+              className="rounded-xl border border-[#ABEFC6] bg-[#ECFDF3] px-4 py-3 text-xs text-[#027A48]"
+              role="status"
+            >
+              {successBanner}
+            </div>
+          ) : null}
         </div>
       </div>
 
@@ -517,11 +570,11 @@ export const CatalogPage: React.FC<{ userRole?: UserRole | null }> = ({
             </h3>
             <label className="block text-xs font-semibold">
               Nom
-              <input required minLength={3} value={formName} onChange={(event) => setFormName(event.target.value)} className="field mt-1 w-full" />
+              <input required value={formName} onChange={(event) => setFormName(event.target.value)} className="field mt-1 w-full" />
             </label>
             <label className="block text-xs font-semibold">
               Code-barres
-              <input required value={formBarcode} onChange={(event) => setFormBarcode(event.target.value)} className="field mt-1 w-full font-mono" />
+              <input required inputMode="numeric" maxLength={14} value={formBarcode} onChange={(event) => setFormBarcode(event.target.value)} className="field mt-1 w-full font-mono" />
             </label>
             <label className="block text-xs font-semibold">
               Marque

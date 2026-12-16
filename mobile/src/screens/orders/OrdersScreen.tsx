@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useState } from "react";
 import {
   Pressable,
   RefreshControl,
@@ -9,6 +9,7 @@ import {
   View,
 } from "react-native";
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
+import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { apiRequest } from "../../api/httpClient";
 import { Card } from "../../components/common/Card";
@@ -85,9 +86,13 @@ export function OrdersScreen({ navigation }: Props) {
     }
   }, []);
 
-  useEffect(() => {
-    void loadOrders();
-  }, [loadOrders]);
+  useFocusEffect(
+    useCallback(() => {
+      void loadOrders();
+      const timer = setInterval(() => void loadOrders(), 15_000);
+      return () => clearInterval(timer);
+    }, [loadOrders]),
+  );
 
   return (
     <SafeAreaView style={styles.safe}>
@@ -108,7 +113,7 @@ export function OrdersScreen({ navigation }: Props) {
           <Text style={styles.eyebrow}>ESPACE CLIENT</Text>
           <Text style={styles.title}>Mes commandes</Text>
           <Text style={styles.subtitle}>
-            Les 200 commandes les plus récentes, chargées depuis le service Commandes.
+            Les 200 commandes les plus récentes, actualisées régulièrement depuis le service Commandes.
           </Text>
         </View>
 

@@ -118,6 +118,10 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshPromise;
 }
 
+export async function refreshStoredSession(): Promise<boolean> {
+  return Boolean(await refreshAccessToken());
+}
+
 export async function requestJson<T>(
   path: string,
   init: RequestInit = {},

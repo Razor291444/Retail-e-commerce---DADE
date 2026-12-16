@@ -9,7 +9,7 @@ export function mapApiError(status: number): string {
     case 429: return "Trop de tentatives. Patientez avant de réessayer.";
     case 500:
     case 502:
-    case 503: return "Un service requis est momentanément indisponible. Réessayez dans quelques instants.";
+    case 503: return "Un service requis est temporairement indisponible. Réessayez dans quelques instants.";
     default: return "Une erreur est survenue.";
   }
 }

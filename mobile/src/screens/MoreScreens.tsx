@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import { RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStackParamList, MainTabsParamList } from "../navigation/types";
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
@@ -8,7 +8,6 @@ import { theme } from "../theme/tokens";
 import { Card } from "../components/common/Card";
 import { EmptyState, SubmitButton } from "../components/common/States";
 import { StatusBadge } from "../components/common/StatusBadge";
-import { StatusPill } from "../components/domain/DomainComponents";
 import { formatCentsToEur } from "../utils/format";
 import { useCart } from "../store/CartContext";
 import { clearOrderIdempotencyKey, getOrCreateOrderIdempotencyKey } from "../api/idempotency";
@@ -29,14 +28,10 @@ export function CartScreen({ navigation }: BottomTabScreenProps<MainTabsParamLis
   return <View style={styles.page}><Text style={styles.title}>Panier</Text>{cart.items.length ? <><ScrollView>{cart.items.map((item) => <Card key={item.product.productId}><Text style={styles.name}>{item.product.name}</Text><Text style={styles.price}>{formatCentsToEur(item.product.priceCents)}</Text><View style={styles.quantity}><TouchableOpacity onPress={() => cart.setQuantity(item.product.productId, item.quantity - 1)}><Text style={styles.quantityButton}>−</Text></TouchableOpacity><Text style={styles.quantityText}>{item.quantity}</Text><TouchableOpacity onPress={() => cart.setQuantity(item.product.productId, item.quantity + 1)}><Text style={styles.quantityButton}>+</Text></TouchableOpacity></View></Card>)}</ScrollView>{cart.totalCents > 20000 && <Text style={styles.warning}>Au-dessus de 200 €, le Paiement sera refusé et la Saga compense la réservation.</Text>}<Text style={styles.total}>Total : {formatCentsToEur(cart.totalCents)}</Text><TouchableOpacity style={styles.button} onPress={() => navigation.getParent()?.navigate("Checkout")}><Text style={styles.buttonText}>Continuer vers le paiement</Text></TouchableOpacity></> : <EmptyState title="Votre panier est vide" action="Parcourir le catalogue" onAction={() => navigation.navigate("Catalog")} />}</View>;
 }
 
-export function OrdersListScreen({ navigation }: BottomTabScreenProps<MainTabsParamList, "Orders">) {
-  const orders = [{ id: 1042, status: "PAID" as const, totalCents: 11489 }, { id: 1041, status: "PREPARING" as const, totalCents: 28450 }];
-  return <View style={styles.page}><Text style={styles.title}>Mes commandes</Text>{orders.length ? orders.map((order) => <TouchableOpacity key={order.id} onPress={() => navigation.getParent()?.navigate("OrderTracking", { orderId: order.id })}><Card><Text style={styles.name}>Commande #{order.id}</Text><StatusPill status={order.status} /><Text style={styles.price}>{formatCentsToEur(order.totalCents)}</Text></Card></TouchableOpacity>) : <EmptyState title="Aucune commande passée" action="Découvrir les produits" onAction={() => navigation.navigate("Catalog")} />}</View>;
-}
-
 export function AlertsScreen() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [error, setError] = useState("");
+  const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     let active = true;
@@ -49,6 +44,8 @@ export function AlertsScreen() {
         }
       } catch (cause) {
         if (active) setError(cause instanceof Error ? cause.message : "Alertes indisponibles.");
+      } finally {
+        if (active) setLoading(false);
       }
     }
     void refresh();
@@ -59,7 +56,7 @@ export function AlertsScreen() {
     };
   }, []);
 
-  return <ScrollView style={styles.page}><Text style={styles.title}>Alertes en temps réel</Text>{error ? <Text style={styles.warning}>{error}</Text> : null}{alerts.length ? alerts.map((alert) => <Card key={alert.id}><Text style={styles.name}>{alert.title}</Text><Text style={styles.muted}>{alert.message}</Text><Text style={styles.alertMeta}>{alert.source} · {new Date(alert.occurred_at).toLocaleString()}</Text><Text style={alert.severity === "critical" ? styles.warning : styles.alertSeverity}>{alert.severity.toUpperCase()}</Text></Card>) : !error ? <Text style={styles.muted}>Aucune alerte active.</Text> : null}</ScrollView>;
+  return <ScrollView style={styles.page}><Text style={styles.title}>Alertes actives</Text><Text style={styles.muted}>Actualisées toutes les 15 secondes depuis le service Alertes.</Text>{loading ? <Text style={styles.muted}>Chargement des alertes…</Text> : null}{error ? <Text style={styles.warning}>{error}</Text> : null}{alerts.length ? alerts.map((alert) => <Card key={alert.id}><Text style={styles.name}>{alert.title}</Text><Text style={styles.muted}>{alert.message}</Text><Text style={styles.alertMeta}>{alert.source} · {new Date(alert.occurred_at).toLocaleString()}</Text><Text style={alert.severity === "critical" ? styles.warning : styles.alertSeverity}>{alert.severity.toUpperCase()}</Text></Card>) : !loading && !error ? <Text style={styles.muted}>Aucune alerte active.</Text> : null}</ScrollView>;
 }
 
 export function CheckoutScreen() {
@@ -139,48 +136,68 @@ export function CheckoutScreen() {
 
 export function OrderTrackingScreen({ route }: NativeStackScreenProps<RootStackParamList, "OrderTracking">) {
   const orderId = route.params.orderId;
-  const [order, setOrder] = useState<{
+  type TrackedOrder = {
     id: number;
     status: string;
     total_cents: number;
     created_at: string;
     items: { product_id: number; product_name: string; quantity: number; unit_price_cents: number }[];
-  } | null>(null);
+  };
+  const [order, setOrder] = useState<TrackedOrder | null>(null);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
+  const refreshOrder = useCallback(async () => {
     setError(null);
-    void apiRequest<typeof order>(`/api/orders/${orderId}`)
-      .then((result) => {
-        if (active) setOrder(result);
-      })
-      .catch((cause: unknown) => {
-        if (!active) return;
-        const status =
-          typeof cause === "object" && cause !== null && "status" in cause &&
-          typeof cause.status === "number" ? cause.status : undefined;
-        setError(
-          status === 401 ? "Votre session a expiré. Reconnectez-vous."
-          : status === 403 ? "Vous ne pouvez pas consulter cette commande."
-          : status === 404 ? "Cette commande est introuvable."
-          : "Impossible de charger le suivi de la commande.",
-        );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
+    try {
+      const result = await apiRequest<TrackedOrder>(`/api/orders/${orderId}`);
+      setOrder(result);
+      setLastUpdated(new Date());
+    } catch (cause: unknown) {
+      const status =
+        typeof cause === "object" && cause !== null && "status" in cause &&
+        typeof cause.status === "number" ? cause.status : undefined;
+      setError(
+        status === 401 ? "Votre session a expiré. Reconnectez-vous."
+        : status === 403 ? "Vous ne pouvez pas consulter cette commande."
+        : status === 404 ? "Cette commande est introuvable."
+        : "Impossible de charger le suivi de la commande.",
+      );
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
   }, [orderId]);
 
+  useEffect(() => {
+    setLoading(true);
+    void refreshOrder();
+    const timer = setInterval(() => void refreshOrder(), 15_000);
+    return () => clearInterval(timer);
+  }, [refreshOrder]);
+
   return (
-    <ScrollView style={styles.page}>
+    <ScrollView
+      style={styles.page}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            setRefreshing(true);
+            void refreshOrder();
+          }}
+        />
+      }
+    >
       <Text style={styles.title}>Commande #{orderId}</Text>
       {loading ? <Text style={styles.muted}>Chargement du suivi…</Text> : null}
+      {lastUpdated ? (
+        <Text style={styles.muted}>
+          Mis à jour à {lastUpdated.toLocaleTimeString("fr-FR")}
+        </Text>
+      ) : null}
       {error ? <Text style={styles.warning} accessibilityRole="alert">{error}</Text> : null}
       {order ? (
         <>

@@ -325,7 +325,7 @@ services:
       - "traefik.http.routers.java-auth-public.service=java-auth"
       - "traefik.http.routers.java-auth-protected.rule=Path(`/v1/auth/logout`) || Path(`/v1/admin`) || PathPrefix(`/v1/admin/`)"
       - "traefik.http.routers.java-auth-protected.entrypoints=web"
-      - "traefik.http.routers.java-auth-protected.middlewares=request-context@docker,auth-rate-limit@docker,jwt-authz@docker"
+      - "traefik.http.routers.java-auth-protected.middlewares=mobile-cors,request-context@docker,auth-rate-limit@docker,jwt-authz@docker"
       - "traefik.http.routers.java-auth-protected.service=java-auth"
       - "traefik.http.routers.java-jwks.rule=Path(`/.well-known/jwks.json`)"
       - "traefik.http.routers.java-jwks.entrypoints=web"
@@ -374,7 +374,7 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)"
-      - "traefik.http.routers.catalog.middlewares=catalog-graphql-prefix"
+      - "traefik.http.routers.catalog.middlewares=mobile-cors,catalog-graphql-prefix"
       - "traefik.http.middlewares.catalog-graphql-prefix.addprefix.prefix=/v1"
       - "traefik.http.services.catalog.loadbalancer.server.port=8000"
   inventory-service:
@@ -386,7 +386,11 @@ services:
     depends_on:
       analytics-alerts-schema:
         condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)", "traefik.http.services.inventory.loadbalancer.server.port=8000"]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)"
+      - "traefik.http.routers.inventory.middlewares=mobile-cors"
+      - "traefik.http.services.inventory.loadbalancer.server.port=8000"
   order-service:
     build:
       context: ./Plateforme_API
@@ -402,7 +406,11 @@ services:
         condition: service_started
       data-lake:
         condition: service_healthy
-    labels: ["traefik.enable=true", "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)", "traefik.http.services.orders.loadbalancer.server.port=8000"]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)"
+      - "traefik.http.routers.orders.middlewares=mobile-cors"
+      - "traefik.http.services.orders.loadbalancer.server.port=8000"
   payment-service:
     build:
       context: ./Plateforme_API
@@ -463,6 +471,7 @@ services:
       - "traefik.enable=true"
       - "traefik.http.routers.alerts.rule=PathPrefix(`/api/alerts`) || PathPrefix(`/v1/clickstream-events`)"
       - "traefik.http.routers.alerts.entrypoints=web"
+      - "traefik.http.routers.alerts.middlewares=mobile-cors"
       - "traefik.http.services.alerts.loadbalancer.server.port=8000"
   traefik:
     image: traefik:v3.2
@@ -470,6 +479,13 @@ services:
     ports: ["80:80", "18088:8080"]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
     depends_on: [auth-service, java-auth-service, catalog-service, inventory-service, order-service, payment-service, java-payment-service]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolalloworiginlist=http://localhost:8081,http://127.0.0.1:8081"
+      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolallowmethods=GET,OPTIONS,POST,PUT,PATCH,DELETE"
+      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolallowheaders=Authorization,Content-Type,Idempotency-Key,X-Request-ID"
+      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolmaxage=600"
+      - "traefik.http.middlewares.mobile-cors.headers.addvaryheader=true"
   frontend:
     build: ./Frontend_web
     ports: ["3000:80"]

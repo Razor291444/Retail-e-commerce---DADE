@@ -5,7 +5,7 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import type { AuthStackParamList, MainTabsParamList, RootStackParamList } from "./types";
 import { LoginScreen, OtpVerifyScreen } from "../screens/auth/LoginScreen";
-import { QrScanScreen } from "../screens/MoreScreens";
+import { AlertsScreen, QrScanScreen } from "../screens/MoreScreens";
 import { CatalogScreen } from "../screens/catalog/CatalogScreen";
 import { ProductDetailScreen } from "../screens/catalog/ProductDetailScreen";
 import { CartScreen } from "../screens/cart/CartScreen";
@@ -65,6 +65,7 @@ function MainTabs() {
       <Tabs.Screen name="Scan" component={QrScanScreen} options={{ title: 'Scanner', tabBarLabel: 'Scanner' }} />
       <Tabs.Screen name="Cart" component={CartScreen} options={{ title: 'Panier', tabBarLabel: 'Panier' }} />
       <Tabs.Screen name="Orders" component={OrdersListScreen} options={{ title: 'Commandes', tabBarLabel: 'Commandes' }} />
+      <Tabs.Screen name="Alerts" component={AlertsScreen} options={{ title: 'Alertes', tabBarLabel: 'Alertes' }} />
     </Tabs.Navigator>
   );
 }
