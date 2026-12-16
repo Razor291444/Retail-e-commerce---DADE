@@ -1,0 +1,39 @@
+{
+  "planHash": "7f64b42ce5cd25473d7448b206a184efce6878f96370c4824f05326b589d09a7",
+  "phase": "standalone",
+  "recordedAtUtc": "2026-12-16T16:55:05.6279883Z",
+  "retryCount": 1,
+  "resetBaseline": false,
+  "complete": true,
+  "result": {
+    "setupSucceeded": false,
+    "setupDurationMs": 203,
+    "setupFailureOutput": "setup step 0 \u0027npm\u0027 failed (exit=, timedOut=False)\r\n\u003Cspawn error: \u003E\n",
+    "assertions": [],
+    "executions": [
+      {
+        "source": "setup[0]",
+        "resolvedExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "args": [
+          "ci"
+        ],
+        "cwd": "C:\\Users\\Ruben Mougou\u00E9\\Desktop\\Retail-e-commerce---DADE\\Frontend_web",
+        "env": {},
+        "prependPath": [],
+        "platform": "win32",
+        "nodeExecutable": "C:\\Program Files\\nodejs\\node.EXE",
+        "nodeVersion": "v24.16.0",
+        "packageManager": "npm",
+        "packageManagerExecutable": "C:\\Program Files\\nodejs\\npm.cmd",
+        "packageManagerVersion": "11.13.0",
+        "cleanup": {
+          "RootProcessId": 0,
+          "Completed": true,
+          "ProcessesObserved": 0,
+          "ProcessesTerminated": 0,
+          "Failure": null
+        }
+      }
+    ]
+  }
+}
