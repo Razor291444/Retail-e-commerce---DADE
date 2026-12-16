@@ -17,6 +17,7 @@ ReservationRequest = app.ReservationRequest
 reserve = app.reserve
 upsert_stock = app._upsert_stock
 list_stock = app.list_stock
+list_product_availability = app.list_product_availability
 
 
 class FakeResult:
@@ -32,6 +33,7 @@ class FakeResult:
 
 class FakeConnection:
     def __init__(self, stock_rows):
+        self.queries = []
         self.stock_rows = [
             {
                 "product_id": 7,
@@ -52,6 +54,19 @@ class FakeConnection:
         return False
 
     def execute(self, query, params):
+        self.queries.append((query, params))
+        if query.lstrip().startswith(
+            "SELECT product_id, SUM(quantity-reserved_quantity)"
+        ):
+            selected = set(params[0])
+            totals = {}
+            for row in self.stock_rows:
+                if row["product_id"] in selected:
+                    totals[row["product_id"]] = totals.get(row["product_id"], 0) + (
+                        row["quantity"] - row["reserved_quantity"]
+                    )
+            return FakeResult(list(totals.items()))
+
         if query.lstrip().startswith("SELECT COUNT(*) FROM inventory.stock"):
             return FakeResult([(len(self.stock_rows),)])
 
@@ -154,6 +169,21 @@ class InventoryReservationTests(unittest.TestCase):
         self.assertTrue(
             all("%s::integer IS NULL" in query for query, _ in connection.queries[:2])
         )
+
+    def test_product_availability_aggregates_live_stock_across_warehouses(self):
+        connection = FakeConnection([(1, 5, 3), (2, 10, 7)])
+
+        with patch("app.psycopg.connect", return_value=connection):
+            result = list_product_availability(product_ids=[7])
+
+        self.assertEqual(result["items"], [{"product_id": 7, "available_quantity": 5}])
+        self.assertEqual(connection.queries[0][1], ([7],))
+
+    def test_product_availability_rejects_non_positive_ids(self):
+        with self.assertRaises(HTTPException) as raised:
+            list_product_availability(product_ids=[0])
+
+        self.assertEqual(raised.exception.status_code, 422)
 
     def test_reservation_allocates_only_available_units_across_warehouses(self):
         connection = FakeConnection([(1, 5, 3), (2, 10, 7)])

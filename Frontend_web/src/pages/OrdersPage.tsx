@@ -64,6 +64,9 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
 }) => {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [search, setSearch] = useState('');
+  const [pageSize, setPageSize] = useState(20);
+  const [offset, setOffset] = useState(0);
   const [selectedOrder, setSelectedOrder] = useState<OrderRecord | null>(null);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -75,7 +78,13 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
     setLoading(true);
     setErrorMsg(null);
     try {
-      const data = await httpClient.get<OrderRecord[]>('/api/orders?limit=200');
+      const params = new URLSearchParams({
+        limit: String(pageSize),
+        offset: String(offset),
+      });
+      if (search.trim()) params.set('search', search.trim());
+      if (statusFilter !== 'all') params.set('status', statusFilter);
+      const data = await httpClient.get<OrderRecord[]>(`/api/orders?${params.toString()}`);
       setOrders(data);
     } catch (err: any) {
       setOrders([]);
@@ -83,7 +92,7 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [offset, pageSize, search, statusFilter]);
 
   useEffect(() => {
     fetchOrders();
@@ -136,7 +145,10 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
 
         <select
           value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
+          onChange={(e) => {
+            setStatusFilter(e.target.value);
+            setOffset(0);
+          }}
           className="field"
         >
           <option value="all">Tous les statuts</option>
@@ -146,11 +158,34 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
           <option value="PAYMENT_FAILED">Paiement refusé</option>
         </select>
       </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <input
+          type="search"
+          value={search}
+          onChange={(event) => {
+            setSearch(event.target.value);
+            setOffset(0);
+          }}
+          placeholder="Rechercher par numéro ou statut"
+          aria-label="Rechercher dans les commandes"
+          className="field min-w-64"
+        />
+        <button
+          type="button"
+          onClick={() => {
+            setPageSize((current) => current === 20 ? 50 : current === 50 ? 100 : 20);
+            setOffset(0);
+          }}
+          className="rounded-lg border border-[#E7EAF0] bg-white px-3 py-2 text-xs font-semibold text-[#344054]"
+        >
+          {pageSize} par page
+        </button>
+      </div>
 
       {failedOrders.length > 0 && (
         <div className="rounded-lg border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-xs text-[#991B1B]">
-          <strong>Commandes refusées :</strong> {failedOrders.length}{' '}
-          transaction(s) de paiement refusée(s); la réservation de stock a été annulée.
+          <strong>Commandes refusées sur cette page :</strong> {failedOrders.length}{' '}
+          paiement(s) refusé(s); le stock a été rendu.
         </div>
       )}
 
@@ -257,6 +292,26 @@ export const OrdersPage: React.FC<{ userRole?: UserRole | null }> = ({
             )}
           </tbody>
         </table>
+      </div>
+
+      <div className="flex items-center justify-between text-xs text-[#667085]">
+        <button
+          type="button"
+          onClick={() => setOffset((current) => Math.max(0, current - pageSize))}
+          disabled={loading || offset === 0}
+          className="rounded-lg border border-[#E7EAF0] bg-white px-3 py-2 font-semibold disabled:opacity-50"
+        >
+          Précédent
+        </button>
+        <span>Page {Math.floor(offset / pageSize) + 1}</span>
+        <button
+          type="button"
+          onClick={() => setOffset((current) => current + pageSize)}
+          disabled={loading || orders.length < pageSize}
+          className="rounded-lg border border-[#E7EAF0] bg-white px-3 py-2 font-semibold disabled:opacity-50"
+        >
+          Suivant
+        </button>
       </div>
 
       {selectedOrder && (

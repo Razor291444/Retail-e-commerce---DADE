@@ -11,9 +11,18 @@ export type AlertItem = {
   details: Record<string, unknown>;
 };
 
-export async function fetchActiveAlerts(): Promise<AlertItem[]> {
-  const result = await apiRequest<{ items: AlertItem[] }>(
-    "/api/alerts?active_only=true&limit=50",
+export async function fetchActiveAlerts(options: {
+  search?: string;
+  limit?: number;
+  offset?: number;
+} = {}): Promise<{ items: AlertItem[]; total: number }> {
+  const params = new URLSearchParams({
+    active_only: "true",
+    limit: String(options.limit ?? 20),
+    offset: String(options.offset ?? 0),
+  });
+  if (options.search?.trim()) params.set("search", options.search.trim());
+  return apiRequest<{ items: AlertItem[]; total: number }>(
+    `/api/alerts?${params.toString()}`,
   );
-  return result.items;
 }

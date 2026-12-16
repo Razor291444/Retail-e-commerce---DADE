@@ -113,8 +113,8 @@ services:
   rabbitmq:
     image: rabbitmq:3.13-management-alpine
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-remarket}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-change_me}
     ports: ["5672:5672", "15672:15672"]
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
@@ -225,7 +225,9 @@ services:
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ADDRESS: ":9001"
       RUSTFS_CONSOLE_ENABLE: "true"
-    ports: ["9000:9000", "9001:9001"]
+    ports:
+      - "${RUSTFS_S3_PORT:-19000}:9000"
+      - "${RUSTFS_CONSOLE_PORT:-19001}:9001"
     volumes:
       - ./Storage/datalake:/data
     restart: unless-stopped
@@ -288,7 +290,7 @@ services:
       AUTH_EVENTS_TOPIC: ${AUTH_EVENTS_TOPIC:-auth-events}
       MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector:4318/v1/traces
       OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
-      AUTH_CORS_ALLOWED_ORIGINS: "${AUTH_CORS_ALLOWED_ORIGINS:-http://localhost:8089,http://127.0.0.1:8089,http://10.55.10.227:8089,http://localhost:8088,http://localhost:19006,http://127.0.0.1:19006},http://localhost:5173,http://127.0.0.1:5173,http://172.28.80.1:5173,http://localhost:8081,http://127.0.0.1:8081,http://10.101.27.137:8081"
+      AUTH_CORS_ALLOWED_ORIGINS: "${AUTH_CORS_ALLOWED_ORIGINS:-http://localhost:8089,http://127.0.0.1:8089,http://10.55.10.227:8089,http://localhost:8088,http://localhost:19006,http://127.0.0.1:19006},http://localhost:5173,http://127.0.0.1:5173,http://172.28.80.1:5173,http://localhost:8081,http://127.0.0.1:8081,http://10.101.27.137:8081,http://localhost:8283,http://127.0.0.1:8283"
       OTP_DELIVERY_URL: ${OTP_DELIVERY_URL:-}
       OTP_DELIVERY_BEARER_TOKEN: ${OTP_DELIVERY_BEARER_TOKEN:-}
       AUTH_SEED_TEST_USERS: ${AUTH_SEED_TEST_USERS:-false}
@@ -321,7 +323,7 @@ services:
       - "traefik.enable=true"
       - "traefik.http.routers.java-auth-public.rule=Path(`/v1/auth/login`) || Path(`/v1/auth/refresh`) || Path(`/v1/auth/otp/request`) || Path(`/v1/auth/otp/verify`)"
       - "traefik.http.routers.java-auth-public.entrypoints=web"
-      - "traefik.http.routers.java-auth-public.middlewares=request-context@docker,auth-rate-limit@docker"
+      - "traefik.http.routers.java-auth-public.middlewares=mobile-cors,request-context@docker,auth-rate-limit@docker"
       - "traefik.http.routers.java-auth-public.service=java-auth"
       - "traefik.http.routers.java-auth-protected.rule=Path(`/v1/auth/logout`) || Path(`/v1/admin`) || PathPrefix(`/v1/admin/`)"
       - "traefik.http.routers.java-auth-protected.entrypoints=web"
@@ -369,8 +371,13 @@ services:
       MONGO_URL: mongodb://${CATALOG_MONGO_USER}:${CATALOG_MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=${MONGO_DB}
       MONGO_DATABASE: ${MONGO_DB}
       MONGO_COLLECTION: catalog
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
     ports: ["18082:8000"]
-    depends_on: [mongodb]
+    depends_on:
+      mongodb:
+        condition: service_started
+      kafka-init:
+        condition: service_completed_successfully
     labels:
       - "traefik.enable=true"
       - "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)"
@@ -395,7 +402,14 @@ services:
     build:
       context: ./Plateforme_API
       dockerfile: order-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, INVENTORY_URL=http://inventory-service:8000, PAYMENT_URL=http://payment-service:8000]
+    environment:
+      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
+      CATALOG_URL: http://catalog-service:8000/v1
+      INVENTORY_URL: http://inventory-service:8000
+      PAYMENT_URL: http://java-payment-service:8006
+      SERVICE_ACCOUNT_EMAIL: ${AUTH_SEED_SERVICE_EMAIL:-}
+      SERVICE_ACCOUNT_PASSWORD: ${AUTH_SEED_SERVICE_PASSWORD:-}
+      PAYMENT_SIMULATION_ENABLED: ${PAYMENT_SIMULATION_ENABLED:-false}
     ports: ["18084:8000"]
     depends_on:
       postgres:
@@ -424,11 +438,13 @@ services:
   java-payment-service:
     build: ./services/payment-service
     environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
       SERVER_PORT: 8006
       SPRING_DATASOURCE_URL: jdbc:postgresql://java-postgres:5432/dbMarketplace
       SPRING_DATASOURCE_USERNAME: ${PAYMENTS_DB_USER:-payments_svc}
       SPRING_DATASOURCE_PASSWORD: ${PAYMENTS_DB_PASSWORD:-change-me-payments}
       AUTH_JWKS_URI: http://java-auth-service:8005/.well-known/jwks.json
+      PAYMENT_SIMULATION_ENABLED: ${PAYMENT_SIMULATION_ENABLED:-false}
       KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
       PAYMENTS_EVENTS_TOPIC: ${PAYMENTS_EVENTS_TOPIC:-payments-events}
       MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector:4318/v1/traces
@@ -481,7 +497,7 @@ services:
     depends_on: [auth-service, java-auth-service, catalog-service, inventory-service, order-service, payment-service, java-payment-service]
     labels:
       - "traefik.enable=true"
-      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolalloworiginlist=http://localhost:8081,http://127.0.0.1:8081"
+      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolalloworiginlist=http://localhost:8081,http://127.0.0.1:8081,http://localhost:8283,http://127.0.0.1:8283"
       - "traefik.http.middlewares.mobile-cors.headers.accesscontrolallowmethods=GET,OPTIONS,POST,PUT,PATCH,DELETE"
       - "traefik.http.middlewares.mobile-cors.headers.accesscontrolallowheaders=Authorization,Content-Type,Idempotency-Key,X-Request-ID"
       - "traefik.http.middlewares.mobile-cors.headers.accesscontrolmaxage=600"

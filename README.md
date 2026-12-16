@@ -38,11 +38,13 @@ docker compose ps
 
 RustFS et le worker `data-lake` sont lancés dans Docker Compose. Les fichiers
 de données persistants de RustFS sont stockés sous `Storage/datalake` sur
-l'hôte, monté dans le conteneur sur `/data`. Arrêtez RustFS Launcher avant de
-lancer Compose s'il utilise déjà les ports `9000` ou `9001`.
+l'hôte, monté dans le conteneur sur `/data`. Les ports hôtes de l'API S3 et de
+la console sont configurables avec `RUSTFS_S3_PORT` (`19000` par défaut) et
+`RUSTFS_CONSOLE_PORT` (`19001` par défaut).
 
-L'API S3 est joignable depuis les conteneurs via `http://rustfs:9000` et la
-console depuis l'hôte via `http://localhost:9001`. Le bucket
+L'API S3 est joignable depuis les conteneurs via `http://rustfs:9000` et depuis
+l'hôte via `http://localhost:19000` par défaut. La console est disponible sur
+`http://localhost:19001`. Le bucket
 `remarket-lake` est créé automatiquement. Les clés d'accès sont configurées
 par `RUSTFS_ACCESS_KEY` et `RUSTFS_SECRET_KEY` dans `.env`.
 
@@ -145,13 +147,34 @@ puis dans ceux de ses dépendances.
 | Inventory Swagger | [http://localhost:18083/docs](http://localhost:18083/docs) | Contrat interactif du service Inventory. |
 | Orders Swagger | [http://localhost:18084/docs](http://localhost:18084/docs) | Contrat interactif du service Orders. |
 | Payments Swagger | [http://localhost:18085/docs](http://localhost:18085/docs) | Contrat interactif du service Payments. |
-| Console RustFS | [http://localhost:9001](http://localhost:9001) | Console RustFS ; utiliser les identifiants RustFS de `.env`. |
-| API S3 RustFS | `http://localhost:9000` | Endpoint S3 pour les clients exécutés sur l'hôte. |
+| Console RustFS | [http://localhost:19001](http://localhost:19001) | Console RustFS ; port modifiable avec `RUSTFS_CONSOLE_PORT`. |
+| API S3 RustFS | `http://localhost:19000` | Endpoint S3 pour les clients exécutés sur l'hôte. |
 | Kafka UI | [http://localhost:18090](http://localhost:18090) | Cluster `market`, brokers et topics visibles. |
 | RabbitMQ Management | [http://localhost:15672](http://localhost:15672) | Connexion avec les identifiants RabbitMQ de `.env`. |
 
 Les services Java Auth/Paiement sont routés par Traefik sous `/v1/auth` et
 `/v1/payments`; ils ne publient pas directement leurs ports hôtes.
+
+Pour permettre aux commandes d'interroger le Catalogue et le Paiement,
+`order-service` utilise le compte de service créé par Auth. Configurez
+`AUTH_SEED_TEST_USERS=true`, `AUTH_SEED_SERVICE_EMAIL` et
+`AUTH_SEED_SERVICE_PASSWORD` dans le fichier `.env` local (non commité), avec
+un mot de passe fort, puis recréez les services Auth et Commandes. Le rôle
+`service_account` est attribué au compte par le seed Auth. Ces identifiants
+sont transmis uniquement à Auth/Commandes et ne doivent jamais être fournis au
+mobile ni ajoutés aux logs. Les commandes appellent le Catalogue à
+`/v1/graphql` et le service Java Paiement à `/v1/payments`.
+
+Pour créer également un compte de test logistique, utilisez
+`AUTH_SEED_LOGISTICS_EMAIL` et `AUTH_SEED_LOGISTICS_PASSWORD` avec
+`AUTH_SEED_TEST_USERS=true`. Le dépôt n'utilise pas de variable
+`PUBLIC_TEST_LOGISTICS_PASSWORD`.
+
+Le simulateur « accepté/refusé » est strictement désactivé par défaut.
+L'activation de test nécessite `PAYMENT_SIMULATION_ENABLED=true` dans
+l'environnement Compose et `EXPO_PUBLIC_PAYMENT_SIMULATION_ENABLED=true` dans
+`mobile/.env`. Les deux drapeaux sont réservés au développement/test et ne
+doivent pas être activés en production. Aucune donnée de carte n'est utilisée.
 
 ## 5. Contrôler la santé et les schémas
 
@@ -279,7 +302,8 @@ exemples détaillés du saga dans
 ## 7. Vérifier le Data Lake RustFS
 
 RustFS stocke les objets dans `Storage/datalake` et expose l'API S3 sur le port
-9000 ainsi que la console sur le port 9001. Ce dossier sur l'hôte est le
+9000 ainsi que la console sur le port configuré par `RUSTFS_CONSOLE_PORT`
+(`19001` par défaut). Ce dossier sur l'hôte est le
 stockage interne du serveur : ne modifiez pas ses fichiers directement lorsque
 RustFS fonctionne. Les zones sont des préfixes d'objets dans le bucket
 `remarket-lake`, et non quatre dossiers à parcourir dans l'explorateur Windows.
@@ -330,8 +354,8 @@ ne montre pas directement une arborescence `raw/staging/curated/consumption`.
 - Erreur S3 ou bucket inaccessible : comparez `RUSTFS_ACCESS_KEY`,
   `RUSTFS_SECRET_KEY` et `S3_BUCKET` dans `.env` avec les variables du service ;
   depuis un conteneur, l'adresse correcte est `http://rustfs:9000`.
-- Port 9000/9001 occupé : quittez une autre instance de RustFS/RustFS Launcher,
-  puis relancez Compose.
+- Port S3/console occupé : changez `RUSTFS_S3_PORT` ou
+  `RUSTFS_CONSOLE_PORT` dans `.env`, puis recréez RustFS avec Compose.
 - Aucune sortie dans la console : vérifiez `lake_catalog.ingestion_runs` et les
   journaux du worker. Les objets S3 ne se matérialisent que lorsqu'un dataset
   contient des lignes.
@@ -429,7 +453,6 @@ docker compose --profile tools run --rm event-generator --mode stock-low-duplica
 docker compose --profile tools run --rm event-generator --mode payment-failed
 docker compose --profile tools run --rm event-generator --mode order-spike --count 9 --interval 0.01
 docker compose --profile tools run --rm event-generator --mode order-spike --count 10 --interval 0.01
-docker compose --profile tools run --rm event-generator --mode cart-add
 ```
 
 Le mode `stock-low` doit créer une alerte `stock_nearout`; `stock-healthy` ne
@@ -437,11 +460,10 @@ doit pas en créer. `stock-low-duplicate` envoie deux fois le même `event_id` e
 ne doit créer qu'une alerte. `payment-failed` produit `payment_failed`.
 `order-spike` crée une alerte dès que le nombre d'événements atteint
 `ALERT_ORDER_SPIKE_COUNT`; le lot de 9 ne déclenche rien si le seuil est 10.
-`cart-add` crée un événement de panier; pour voir l'alerte d'abandon, réduisez
-`ALERT_CART_ABANDON_MINUTES=1` dans `.env`, puis appliquez le réglage avec
-`docker compose up -d --force-recreate spark-streaming`. Envoyez ensuite un
-nouveau `cart-add` et attendez le délai configuré sans envoyer
-`CHECKOUT_STARTED`. Pour vérifier l'absence d'alerte sous le seuil de commandes,
+Les alertes de panier proviennent uniquement des actions réelles dans l'application
+mobile (`CART_ADD`, puis éventuellement `CHECKOUT_STARTED`) avec son identifiant de
+session persistant. Pour observer un abandon, ajoutez un article sans démarrer le
+paiement et attendez le délai configuré. Pour vérifier l'absence d'alerte sous le seuil de commandes,
 exécutez le lot de 9 en premier et consultez `/api/alerts` avant d'envoyer le
 lot de 10; les deux essais sont ainsi observables séparément.
 
@@ -524,6 +546,13 @@ Pour un build local, depuis `Frontend_web` :
 npm ci
 npm run build
 ```
+
+Pour le serveur Vite de développement, les routes `/api`, `/graphql` et `/v1`
+sont proxyfiées vers Traefik sur `http://127.0.0.1:80` par défaut. Si Traefik
+est publié sur un autre port, définissez `VITE_API_PROXY_TARGET` dans
+`Frontend_web/.env.local`, puis redémarrez Vite. La connexion Java est routée
+par `/v1/auth/login`; une erreur proxy `ECONNREFUSED` signifie que la gateway
+n'est pas joignable, pas que les identifiants sont invalides.
 
 Résultat attendu : la commande de build se termine sans erreur et crée le
 bundle de production dans `dist`.
@@ -729,7 +758,7 @@ Les volumes nommés PostgreSQL, MongoDB, Kafka et Spark ainsi que
 |---|---|
 | `docker compose` ne répond pas | Démarrer Docker Desktop, attendre le moteur Linux, puis vérifier `docker version`. |
 | Variable manquante / erreur d'interpolation | Vérifier le fichier `.env` à la racine et les variables demandées dans `.env.example`. `docker compose config --quiet` doit réussir. |
-| Port déjà utilisé (`5432`, `27017`, `5672`, `8081`-`8090`, `9000`, `9001`, `3001`, `3200`, `4317`-`4318`, `9090`-`9101`) | Identifier et arrêter uniquement l'application qui utilise le port, ou modifier le mapping concerné dans Compose. Pour RustFS, arrêter RustFS Launcher si actif. |
+| Port déjà utilisé (`5432`, `27017`, `5672`, `8081`-`8090`, `3001`, `3200`, `4317`-`4318`, `9090`-`9101`, `19000`-`19001`) | Identifier et arrêter uniquement l'application qui utilise le port, ou modifier le mapping concerné dans Compose via `RUSTFS_S3_PORT` et `RUSTFS_CONSOLE_PORT`. |
 | Un service est `unhealthy` ou redémarre | `docker compose ps -a`, puis `docker compose logs --tail=200 <service>` et logs de ses dépendances. Vérifier que les tâches `*-init` ont fini en code 0. |
 | API renvoie `502 Bad Gateway` | Vérifier que le service cible est `running`, ses logs et ses labels/routeurs dans le dashboard Traefik. Tester également l'URL directe si un port hôte est publié. |
 | `orders` ne passe pas à `PAID` | Vérifier stock disponible, RabbitMQ, puis logs de `order-service`, `inventory-service` et `payment-service`. Une commande sans stock peut finir `CANCELLED`. |

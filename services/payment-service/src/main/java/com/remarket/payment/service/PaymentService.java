@@ -1,5 +1,6 @@
 package com.remarket.payment.service;
 
+import java.util.Arrays;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -11,6 +12,7 @@ import com.remarket.payment.api.ApiException;
 import com.remarket.payment.api.PaymentDtos.PaymentRequest;
 import com.remarket.payment.api.PaymentDtos.PaymentResponse;
 import org.springframework.http.HttpStatus;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -21,6 +23,10 @@ public class PaymentService {
     private static final String LIMIT_FAILURE = "AMOUNT_LIMIT_EXCEEDED_200_EUR";
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
+    @Value("${payment.simulation.enabled:false}")
+    private boolean simulationEnabled;
+    @Value("${spring.profiles.active:}")
+    private String activeProfiles;
 
     public PaymentService(JdbcTemplate jdbc, ObjectMapper objectMapper) {
         this.jdbc = jdbc;
@@ -34,6 +40,18 @@ public class PaymentService {
         }
         if (idempotencyKey.length() > 200) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "Idempotency-Key is too long");
+        }
+        String simulationOutcome = request.simulation_outcome();
+        if (simulationOutcome != null) {
+            if (!isSimulationEnabled()) {
+                throw new ApiException(HttpStatus.FORBIDDEN, "Payment simulation is disabled");
+            }
+            if (!simulationOutcome.equals("accepted") && !simulationOutcome.equals("refused")) {
+                throw new ApiException(HttpStatus.UNPROCESSABLE_ENTITY, "Invalid payment simulation outcome");
+            }
+        }
+        if (!isSimulationEnabled()) {
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "No payment provider is configured");
         }
         UUID paymentId = UUID.randomUUID();
         List<PaymentResponse> inserted = jdbc.query(
@@ -49,8 +67,14 @@ public class PaymentService {
             return new PaymentResult(existing, false);
         }
 
-        String status = request.amount_cents() <= MAX_AMOUNT_CENTS ? "paid" : "failed";
-        String failureReason = status.equals("failed") ? LIMIT_FAILURE : null;
+        String status = simulationOutcome != null
+                ? (simulationOutcome.equals("accepted") ? "paid" : "failed")
+                : (request.amount_cents() <= MAX_AMOUNT_CENTS ? "paid" : "failed");
+        String failureReason = status.equals("failed")
+                ? (simulationOutcome != null && simulationOutcome.equals("refused")
+                        ? "SIMULATION_REFUSED"
+                        : LIMIT_FAILURE)
+                : null;
         jdbc.update(
                 "UPDATE payments.payments SET status = ?, failure_reason = ?, updated_at = now() WHERE id = ?",
                 status, failureReason, paymentId);
@@ -111,6 +135,7 @@ public class PaymentService {
         if (payment.failure_reason() != null) {
             payload.put("failure_reason", payment.failure_reason());
         }
+
         Map<String, Object> event = Map.of(
                 "event_id", UUID.randomUUID().toString(),
                 "event_type", eventType,
@@ -128,6 +153,12 @@ public class PaymentService {
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Unable to serialize payment event", exception);
         }
+    }
+
+    private boolean isSimulationEnabled() {
+        return simulationEnabled && Arrays.stream(activeProfiles.split(","))
+                .map(String::trim)
+                .anyMatch(profile -> profile.equals("dev") || profile.equals("test"));
     }
 
     public record PaymentResult(PaymentResponse payment, boolean created) {

@@ -96,7 +96,7 @@ def main() -> None:
         choices=[
             "normal", "duplicates", "late", "invalid", "stock-low",
             "stock-low-duplicate", "stock-healthy", "payment-failed",
-            "order-spike", "cart-add",
+            "order-spike",
         ],
         default="normal",
     )
@@ -121,7 +121,6 @@ def main() -> None:
         "stock-healthy",
         "payment-failed",
         "order-spike",
-        "cart-add",
     }
     for i in range(args.count if args.mode in {"normal", "duplicates", "late", "invalid", "order-spike"} else 1):
         order_id = base_id + i
@@ -178,16 +177,6 @@ def main() -> None:
                 }
                 send(producer, order_id, event, "orders-events")
                 expected["orders_created"] += 1
-            else:
-                event = {
-                    "event_id": str(uuid.uuid4()),
-                    "event_type": "cart_item_added",
-                    "event_version": 1,
-                    "occurred_at": now,
-                    "source": "event-generator",
-                    "payload": {"session_id": f"demo-session-{base_id}", "product_id": 42},
-                }
-                send(producer, base_id, event, "clickstream-events")
         else:
             minutes_ago = 5 if args.mode == "late" else 0
             events, total, confirmed = new_order(order_id, minutes_ago)

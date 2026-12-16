@@ -74,6 +74,26 @@ class AlertApiTests(unittest.TestCase):
         self.assertEqual(result["items"][0]["type"], "payment_failed")
         self.assertEqual(result["items"][0]["details"]["order_id"], "order-1")
 
+    def test_alert_search_and_pagination_are_passed_to_the_query(self):
+        connection = FakeConnection()
+
+        with patch("app.psycopg.connect", return_value=connection):
+            app.list_alerts(search="stock", limit=10, offset=20)
+
+        params = connection.queries[1][1]
+        self.assertEqual(params[3:8], ("stock", "%stock%", "%stock%", "%stock%", "%stock%"))
+        self.assertEqual(params[8:], (10, 20))
+
+    def test_demo_session_alerts_are_excluded_from_results_and_total(self):
+        connection = FakeConnection()
+
+        with patch("app.psycopg.connect", return_value=connection):
+            app.list_alerts()
+
+        demo_filter = "COALESCE(details->>'session_id', '') NOT LIKE 'demo-%%'"
+        self.assertEqual(len(connection.queries), 2)
+        self.assertTrue(all(demo_filter in query for query, _ in connection.queries))
+
     def test_cart_clickstream_event_is_persisted_for_kafka_outbox(self):
         connection = FakeConnection()
         event = app.ClickstreamRequest(

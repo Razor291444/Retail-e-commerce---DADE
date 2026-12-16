@@ -58,6 +58,7 @@ class PaymentOutboxIntegrationTest {
         registry.add("KAFKA_BOOTSTRAP_SERVERS", kafka::getBootstrapServers);
         registry.add("outbox.topic", () -> TOPIC);
         registry.add("outbox.poll-interval-ms", () -> 60_000);
+        registry.add("payment.simulation.enabled", () -> true);
     }
 
     @Autowired
@@ -78,9 +79,9 @@ class PaymentOutboxIntegrationTest {
         capturedLogs.start();
         logger.addAppender(capturedLogs);
         PaymentService.PaymentResult paid = paymentService.create(
-                new PaymentRequest(successOrder, 20_000L), "key-paid", UUID.randomUUID().toString());
+                new PaymentRequest(successOrder, 20_000L, "accepted"), "key-paid", UUID.randomUUID().toString());
         PaymentService.PaymentResult failed = paymentService.create(
-                new PaymentRequest(failedOrder, 20_001L), "key-failed", UUID.randomUUID().toString());
+                new PaymentRequest(failedOrder, 20_000L, "refused"), "key-failed", UUID.randomUUID().toString());
         PaymentService.PaymentResult duplicate = paymentService.create(
                 new PaymentRequest(successOrder, 100L), "key-paid", UUID.randomUUID().toString());
         logger.detachAppender(capturedLogs);

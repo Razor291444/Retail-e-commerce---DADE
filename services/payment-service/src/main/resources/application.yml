@@ -48,6 +48,9 @@ logging:
   config: classpath:logback-spring.xml
 security:
   jwk-set-uri: ${AUTH_JWKS_URI:http://java-auth-service:8005/.well-known/jwks.json}
+payment:
+  simulation:
+    enabled: ${PAYMENT_SIMULATION_ENABLED:false}
 outbox:
   topic: ${PAYMENTS_EVENTS_TOPIC:payments-events}
   poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:1000}

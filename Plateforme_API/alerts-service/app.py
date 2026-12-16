@@ -66,17 +66,34 @@ def health() -> dict[str, str]:
 def list_alerts(
     active_only: bool = True,
     alert_type: str | None = None,
+    search: str | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
+    if search is not None and len(search) > 100:
+        raise HTTPException(422, "search must be at most 100 characters")
+    normalized_search = search.strip() if search and search.strip() else None
+    search_pattern = f"%{normalized_search}%" if normalized_search else None
     with psycopg.connect(DATABASE_URL) as conn:
         total = conn.execute(
             """
             SELECT count(*) FROM analytics.alerts
             WHERE (%s = false OR resolved_at IS NULL)
+              AND COALESCE(details->>'session_id', '') NOT LIKE 'demo-%%'
               AND (%s::text IS NULL OR alert_type=%s::text)
+              AND (%s::text IS NULL OR title ILIKE %s OR message ILIKE %s
+                   OR alert_type ILIKE %s OR source ILIKE %s)
             """,
-            (active_only, alert_type, alert_type),
+            (
+                active_only,
+                alert_type,
+                alert_type,
+                normalized_search,
+                search_pattern,
+                search_pattern,
+                search_pattern,
+                search_pattern,
+            ),
         ).fetchone()[0]
         rows = conn.execute(
             """
@@ -84,11 +101,25 @@ def list_alerts(
                    details, created_at, resolved_at
             FROM analytics.alerts
             WHERE (%s = false OR resolved_at IS NULL)
+              AND COALESCE(details->>'session_id', '') NOT LIKE 'demo-%%'
               AND (%s::text IS NULL OR alert_type=%s::text)
+              AND (%s::text IS NULL OR title ILIKE %s OR message ILIKE %s
+                   OR alert_type ILIKE %s OR source ILIKE %s)
             ORDER BY occurred_at DESC, id DESC
             LIMIT %s OFFSET %s
             """,
-            (active_only, alert_type, alert_type, limit, offset),
+            (
+                active_only,
+                alert_type,
+                alert_type,
+                normalized_search,
+                search_pattern,
+                search_pattern,
+                search_pattern,
+                search_pattern,
+                limit,
+                offset,
+            ),
         ).fetchall()
     return {
         "items": [

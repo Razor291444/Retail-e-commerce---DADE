@@ -11,6 +11,8 @@ import {
   View,
 } from 'react-native';
 import { graphqlRequest } from '../../api/graphqlClient';
+import { apiRequest } from '../../api/httpClient';
+import { sendClickstreamEvent } from '../../api/clickstream';
 import { useCart } from '../../store/CartContext';
 
 interface CatalogProduct {
@@ -22,6 +24,7 @@ interface CatalogProduct {
   imageUrl?: string | null;
   priceCents: number;
   status: 'ACTIVE' | 'INACTIVE';
+  stockQuantity?: number;
 }
 
 type CatalogItem = CatalogProduct;
@@ -56,10 +59,13 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
   const [totalCount, setTotalCount] = useState(0);
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
+  const [pageSize, setPageSize] = useState(20);
   const [category, setCategory] = useState('Tout');
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [stockError, setStockError] = useState<string | null>(null);
+  const [eventError, setEventError] = useState<string | null>(null);
   const requestId = useRef(0);
 
   const loadCatalog = useCallback(async () => {
@@ -76,14 +82,36 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
             category: category === 'Tout' ? null : category,
             status: 'ACTIVE',
           },
-          limit: 100,
+          limit: pageSize,
           offset: 0,
         },
       );
       if (activeRequestId !== requestId.current) return;
-      setItems(data.products.items);
+      setStockError(null);
+      let products = data.products.items;
+      if (products.length) {
+        try {
+          const ids = products.map((product) => `product_ids=${product.productId}`).join('&');
+          const inventory = await apiRequest<{
+            items: { product_id: number; available_quantity: number }[];
+          }>(`/api/inventory/availability?${ids}`);
+          const available = new Map(
+            inventory.items.map((item) => [item.product_id, item.available_quantity]),
+          );
+          products = products.map((product) => ({
+            ...product,
+            ...(available.has(product.productId)
+              ? { stockQuantity: available.get(product.productId) }
+              : {}),
+          }));
+        } catch {
+          setStockError('Les disponibilités ne sont pas accessibles pour le moment.');
+        }
+      }
+      if (activeRequestId !== requestId.current) return;
+      setItems(products);
       setTotalCount(data.products.totalCount);
-      setOffset(data.products.items.length);
+      setOffset(products.length);
       if (category === 'Tout') {
         setCategoryOptions(
           Array.from(
@@ -107,7 +135,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
     } finally {
       if (activeRequestId === requestId.current) setLoading(false);
     }
-  }, [category, search]);
+  }, [category, pageSize, search]);
 
   const loadMore = useCallback(async () => {
     if (loadingMore || offset >= totalCount) return;
@@ -122,13 +150,34 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           category: category === 'Tout' ? null : category,
           status: 'ACTIVE',
         },
-        limit: 100,
+        limit: pageSize,
         offset,
       });
       if (activeRequestId !== requestId.current) return;
-      setItems((current) => [...current, ...data.products.items]);
+      let products = data.products.items;
+      if (products.length) {
+        try {
+          const ids = products.map((product) => `product_ids=${product.productId}`).join('&');
+          const inventory = await apiRequest<{
+            items: { product_id: number; available_quantity: number }[];
+          }>(`/api/inventory/availability?${ids}`);
+          const available = new Map(
+            inventory.items.map((item) => [item.product_id, item.available_quantity]),
+          );
+          products = products.map((product) => ({
+            ...product,
+            ...(available.has(product.productId)
+              ? { stockQuantity: available.get(product.productId) }
+              : {}),
+          }));
+        } catch {
+          setStockError('Les disponibilités ne sont pas accessibles pour le moment.');
+        }
+      }
+      if (activeRequestId !== requestId.current) return;
+      setItems((current) => [...current, ...products]);
       setTotalCount(data.products.totalCount);
-      setOffset((current) => current + data.products.items.length);
+      setOffset((current) => current + products.length);
     } catch (err: any) {
       if (activeRequestId === requestId.current) {
         setErrorMsg(err?.message || 'Impossible de charger les produits suivants.');
@@ -136,7 +185,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
     } finally {
       if (activeRequestId === requestId.current) setLoadingMore(false);
     }
-  }, [category, loadingMore, offset, search, totalCount]);
+  }, [category, loadingMore, offset, pageSize, search, totalCount]);
 
   useEffect(() => {
     loadCatalog();
@@ -153,6 +202,11 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
             <Text style={styles.eyebrow}>MARCHÉ</Text>
             <Text style={styles.heading}>Le catalogue</Text>
           </View>
+          {stockError || eventError ? (
+            <Text style={styles.eventError} accessibilityRole="alert">
+              {[stockError, eventError].filter(Boolean).join(' ')}
+            </Text>
+          ) : null}
         </View>
         <Text style={styles.intro}>
           Des produits de qualité, sélectionnés pour vous.
@@ -247,11 +301,20 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           refreshing={loading}
           ListHeaderComponent={
             <View style={styles.listHeading}>
+              <View style={styles.headingText}>
               <Text style={styles.listTitle}>À découvrir</Text>
               <Text style={styles.productCount}>
                 {visibleItems.length} affiché{visibleItems.length > 1 ? 's' : ''}
                 {category === 'Tout' ? ` sur ${totalCount}` : ''}
               </Text>
+              </View>
+              <Pressable
+                onPress={() => setPageSize((current) => current === 20 ? 50 : current === 50 ? 100 : 20)}
+                accessibilityRole="button"
+                accessibilityLabel={`Taille de page ${pageSize}. Appuyer pour modifier`}
+              >
+                <Text style={styles.productCount}>{pageSize} par page</Text>
+              </Pressable>
             </View>
           }
           ListEmptyComponent={
@@ -274,7 +337,27 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
               </Pressable>
             </View>
           }
-          renderItem={({ item }) => (
+          renderItem={({ item }) => {
+            const cartItem = cart.items.find((entry) => entry.product.productId === item.productId);
+            const stockReached = item.stockQuantity !== undefined &&
+              (cartItem?.quantity ?? 0) >= item.stockQuantity;
+            const product = {
+              productId: item.productId,
+              barcode: item.barcode,
+              name: item.name,
+              category: item.category || 'Autres',
+              priceCents: item.priceCents,
+              status: 'active' as const,
+              ...(item.stockQuantity !== undefined ? { stockQuantity: item.stockQuantity } : {}),
+            };
+            const addItem = () => {
+              cart.add(product);
+              void sendClickstreamEvent('CART_ADD', { productId: item.productId }).then(
+                () => setEventError(null),
+                () => setEventError('L’ajout est fait, mais son événement n’a pas pu être transmis.'),
+              );
+            };
+            return (
             <View style={styles.card}>
               <Pressable
                 onPress={() =>
@@ -320,27 +403,39 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
                   <Text style={styles.price}>{formatEur(item.priceCents)}</Text>
                   <Text style={styles.unit}>Prix unitaire</Text>
                 </View>
-                <Pressable
-                  onPress={() =>
-                    cart.add({
-                      productId: item.productId,
-                      barcode: item.barcode,
-                      name: item.name,
-                      category: item.category || 'Autres',
-                      priceCents: item.priceCents,
-                      status: 'active',
-                    })
-                  }
-                  style={styles.addButton}
-                  accessibilityRole="button"
-                  accessibilityLabel={`Ajouter ${item.name} au panier`}
-                >
-                  <Text style={styles.addIcon}>＋</Text>
-                  <Text style={styles.addText}>Ajouter</Text>
-                </Pressable>
+                {cartItem ? (
+                  <View style={styles.stepper}>
+                    <Pressable
+                      onPress={() => cart.setQuantity(item.productId, cartItem.quantity - 1)}
+                      style={styles.stepButton}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Diminuer ${item.name}`}
+                    ><Text style={styles.addText}>−</Text></Pressable>
+                    <Text accessibilityLabel={`${cartItem.quantity} unités dans le panier`}>{cartItem.quantity}</Text>
+                    <Pressable
+                      onPress={addItem}
+                      disabled={stockReached}
+                      style={[styles.stepButton, stockReached && styles.disabledButton]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Augmenter ${item.name}`}
+                    ><Text style={styles.addText}>＋</Text></Pressable>
+                  </View>
+                ) : (
+                  <Pressable
+                    onPress={addItem}
+                    disabled={item.stockQuantity === 0}
+                    style={[styles.addButton, item.stockQuantity === 0 && styles.disabledButton]}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Ajouter ${item.name} au panier`}
+                  >
+                    <Text style={styles.addIcon}>＋</Text>
+                    <Text style={styles.addText}>{item.stockQuantity === 0 ? 'Indisponible' : 'Ajouter'}</Text>
+                  </Pressable>
+                )}
               </View>
             </View>
-          )}
+            );
+          }}
           ListFooterComponent={
             offset < totalCount ? (
               <Pressable
@@ -357,6 +452,16 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           }
         />
       )}
+      <Pressable
+        style={styles.cartButton}
+        onPress={() => navigation.navigate('Cart')}
+        accessibilityRole="button"
+        accessibilityLabel={`Aller au panier, ${cart.items.reduce((total, item) => total + item.quantity, 0)} unités`}
+      >
+        <Text style={styles.cartButtonText}>
+          Aller au panier · {cart.items.reduce((total, item) => total + item.quantity, 0)} unités
+        </Text>
+      </Pressable>
     </SafeAreaView>
   );
 };
@@ -444,6 +549,7 @@ const styles = StyleSheet.create({
     paddingTop: 18,
     paddingBottom: 10,
   },
+  headingText: { gap: 3 },
   listTitle: { color: '#172033', fontSize: 15, fontWeight: '700' },
   productCount: { color: '#98A2B3', fontSize: 11 },
   loadMoreButton: {
@@ -529,6 +635,12 @@ const styles = StyleSheet.create({
   },
   addIcon: { color: '#FFFFFF', fontSize: 15, lineHeight: 16 },
   addText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  stepButton: { width: 30, height: 30, borderRadius: 8, backgroundColor: '#2563EB', alignItems: 'center', justifyContent: 'center' },
+  disabledButton: { opacity: 0.45 },
+  cartButton: { marginHorizontal: 16, marginVertical: 8, borderRadius: 12, padding: 13, backgroundColor: '#172033', alignItems: 'center' },
+  cartButtonText: { color: '#FFFFFF', fontSize: 13, fontWeight: '700' },
+  eventError: { marginHorizontal: 16, marginTop: 8, color: '#B42318', fontSize: 12 },
   loading: { padding: 18, alignItems: 'center' },
   loadingText: { color: '#667085', fontSize: 12, marginTop: 8, marginBottom: 8 },
   skeletonCard: {

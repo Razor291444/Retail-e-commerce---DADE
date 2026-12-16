@@ -8,6 +8,8 @@ import {
   View,
 } from 'react-native';
 import { apiRequest } from '../../api/httpClient';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '../../navigation/types';
 import { useAuth } from '../../store/AuthContext';
 import type { RbacRole, TokenPair } from '../../types/models';
 import { Button } from '../../components/common/Button';
@@ -33,7 +35,7 @@ function toTokenPair(response: AuthResponse): TokenPair {
   };
 }
 
-export const LoginScreen: React.FC = () => {
+export const LoginScreen: React.FC<NativeStackScreenProps<RootStackParamList, 'Login'>> = ({ navigation }) => {
   const { login } = useAuth();
   const [mode, setMode] = useState<'password' | 'otp'>('password');
   const [email, setEmail] = useState('');
@@ -66,6 +68,7 @@ export const LoginScreen: React.FC = () => {
         body: JSON.stringify({ email: email.trim(), password }),
       });
       await login(toTokenPair(res));
+      navigation.goBack();
     } catch (err: any) {
       setErrorMsg(
         err?.status === 401
@@ -111,6 +114,7 @@ export const LoginScreen: React.FC = () => {
         }),
       });
       await login(toTokenPair(res));
+      navigation.goBack();
     } catch (err: any) {
       setErrorMsg(
         err?.status === 429

@@ -11,6 +11,7 @@ export type MainTabsParamList = {
 };
 export type RootStackParamList = {
   MainTabs: undefined;
+  Login: undefined;
   ProductDetail: { productId: number };
   Checkout: undefined;
   OrderTracking: { orderId: number };

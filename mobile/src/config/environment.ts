@@ -10,7 +10,10 @@ export function resolveGatewayUrl(): string {
 export const environment = {
   gatewayUrl: resolveGatewayUrl(),
   restBasePath: process.env.EXPO_PUBLIC_REST_BASE_PATH || "/v1",
+  authBasePath: process.env.EXPO_PUBLIC_AUTH_BASE_PATH || "/v1/auth",
   graphqlPath: process.env.EXPO_PUBLIC_GRAPHQL_PATH || "/v1/graphql",
   timeoutMs: Number(process.env.EXPO_PUBLIC_API_TIMEOUT_MS || 8000),
   useMockFallback: process.env.EXPO_PUBLIC_USE_MOCK_FALLBACK === "true",
+  paymentSimulationEnabled:
+    process.env.EXPO_PUBLIC_PAYMENT_SIMULATION_ENABLED === "true",
 };

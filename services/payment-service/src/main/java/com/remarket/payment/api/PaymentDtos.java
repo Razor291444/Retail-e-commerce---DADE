@@ -12,7 +12,11 @@ public final class PaymentDtos {
 
     public record PaymentRequest(
             @NotNull UUID order_id,
-            @NotNull @Positive Long amount_cents) {
+            @NotNull @Positive Long amount_cents,
+            String simulation_outcome) {
+        public PaymentRequest(UUID orderId, Long amountCents) {
+            this(orderId, amountCents, null);
+        }
     }
 
     public record PaymentResponse(

@@ -14,10 +14,10 @@ export function OrderTrackingSkeleton() { return <View>{[0, 1, 2, 3].map((item) 
 export function SubmitButton({ label, loading, onPress, disabled }: { label: string; loading?: boolean; onPress: () => void; disabled?: boolean }) {
   return <Button label={label} loading={loading} onPress={onPress} disabled={disabled} />;
 }
-export function ErrorState({ error, onRetry, onLogin }: { error: ApiErrorShape | Error | null; onRetry?: () => void; onLogin?: () => void }) {
+export function ErrorState({ error, onRetry, onLogin, messageOverride }: { error: ApiErrorShape | Error | null; onRetry?: () => void; onLogin?: () => void; messageOverride?: string }) {
   if (!error) return null;
   const status = "status" in error ? error.status : undefined;
-  const message = status ? mapApiError(status) : "Impossible de traiter votre demande. Vérifiez votre connexion puis réessayez.";
+  const message = messageOverride || (status ? mapApiError(status) : "Impossible de traiter votre demande. Vérifiez votre connexion puis réessayez.");
   return <View style={styles.error} accessibilityRole="alert"><Text style={styles.errorTitle}>{message}</Text>{onLogin && status === 401 ? <TouchableOpacity onPress={onLogin}><Text style={styles.link}>Retour à la connexion</Text></TouchableOpacity> : onRetry ? <TouchableOpacity onPress={onRetry}><Text style={styles.link}>Réessayer</Text></TouchableOpacity> : null}</View>;
 }
 export function EmptyState({ title, action, onAction }: { title: string; action: string; onAction: () => void }) {

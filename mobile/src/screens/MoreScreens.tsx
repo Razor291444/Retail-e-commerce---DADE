@@ -3,16 +3,21 @@ import { RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpaci
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStackParamList, MainTabsParamList } from "../navigation/types";
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
+import { useNavigation } from "@react-navigation/native";
+import { useFocusEffect } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { CameraView, useCameraPermissions } from "expo-camera";
+import { environment } from "../config/environment";
 import { theme } from "../theme/tokens";
 import { Card } from "../components/common/Card";
-import { EmptyState, SubmitButton } from "../components/common/States";
+import { SubmitButton } from "../components/common/States";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { formatCentsToEur } from "../utils/format";
 import { useCart } from "../store/CartContext";
 import { clearOrderIdempotencyKey, getOrCreateOrderIdempotencyKey } from "../api/idempotency";
 import { sendClickstreamEvent } from "../api/clickstream";
 import { apiRequest } from "../api/httpClient";
+import { useAuth } from "../store/AuthContext";
 import { fetchActiveAlerts, type AlertItem } from "../api/alerts";
 
 export function QrScanScreen({ navigation }: BottomTabScreenProps<MainTabsParamList, "Scan">) {
@@ -23,72 +28,141 @@ export function QrScanScreen({ navigation }: BottomTabScreenProps<MainTabsParamL
   return <View style={styles.page}><CameraView style={styles.camera} onBarcodeScanned={({ data }) => { void sendClickstreamEvent("QR_SCAN", { barcode: data }); }} /><TextInput style={styles.input} value={barcode} onChangeText={setBarcode} placeholder="Saisie manuelle EAN" keyboardType="number-pad" /></View>;
 }
 
-export function CartScreen({ navigation }: BottomTabScreenProps<MainTabsParamList, "Cart">) {
-  const cart = useCart();
-  return <View style={styles.page}><Text style={styles.title}>Panier</Text>{cart.items.length ? <><ScrollView>{cart.items.map((item) => <Card key={item.product.productId}><Text style={styles.name}>{item.product.name}</Text><Text style={styles.price}>{formatCentsToEur(item.product.priceCents)}</Text><View style={styles.quantity}><TouchableOpacity onPress={() => cart.setQuantity(item.product.productId, item.quantity - 1)}><Text style={styles.quantityButton}>−</Text></TouchableOpacity><Text style={styles.quantityText}>{item.quantity}</Text><TouchableOpacity onPress={() => cart.setQuantity(item.product.productId, item.quantity + 1)}><Text style={styles.quantityButton}>+</Text></TouchableOpacity></View></Card>)}</ScrollView>{cart.totalCents > 20000 && <Text style={styles.warning}>Au-dessus de 200 €, le Paiement sera refusé et la Saga compense la réservation.</Text>}<Text style={styles.total}>Total : {formatCentsToEur(cart.totalCents)}</Text><TouchableOpacity style={styles.button} onPress={() => navigation.getParent()?.navigate("Checkout")}><Text style={styles.buttonText}>Continuer vers le paiement</Text></TouchableOpacity></> : <EmptyState title="Votre panier est vide" action="Parcourir le catalogue" onAction={() => navigation.navigate("Catalog")} />}</View>;
-}
-
 export function AlertsScreen() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let active = true;
-    async function refresh() {
-      try {
-        const items = await fetchActiveAlerts();
-        if (active) {
-          setAlerts(items);
-          setError("");
-        }
-      } catch (cause) {
-        if (active) setError(cause instanceof Error ? cause.message : "Alertes indisponibles.");
-      } finally {
-        if (active) setLoading(false);
-      }
+  const [refreshing, setRefreshing] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  const [search, setSearch] = useState("");
+  const [pageSize, setPageSize] = useState(20);
+  const [offset, setOffset] = useState(0);
+  const [total, setTotal] = useState(0);
+  const refresh = useCallback(async () => {
+    setError("");
+    try {
+      const result = await fetchActiveAlerts({ search, limit: pageSize, offset });
+      setAlerts(result.items);
+      setTotal(result.total);
+      setLastUpdated(new Date());
+    } catch (cause) {
+      const status = typeof cause === "object" && cause !== null && "status" in cause
+        ? cause.status
+        : undefined;
+      setError(
+        status === 401 ? "Votre session a expiré. Reconnectez-vous."
+        : status === 403 ? "Vous ne pouvez pas consulter ces alertes."
+        : status === 404 ? "Le service d’alertes est indisponible."
+        : status === 429 ? "Trop de requêtes. Patientez avant d’actualiser."
+        : "Impossible de charger les alertes pour le moment.",
+      );
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
     }
-    void refresh();
-    const timer = setInterval(() => void refresh(), 15000);
-    return () => {
-      active = false;
-      clearInterval(timer);
-    };
-  }, []);
+  }, [offset, pageSize, search]);
 
-  return <ScrollView style={styles.page}><Text style={styles.title}>Alertes actives</Text><Text style={styles.muted}>Actualisées toutes les 15 secondes depuis le service Alertes.</Text>{loading ? <Text style={styles.muted}>Chargement des alertes…</Text> : null}{error ? <Text style={styles.warning}>{error}</Text> : null}{alerts.length ? alerts.map((alert) => <Card key={alert.id}><Text style={styles.name}>{alert.title}</Text><Text style={styles.muted}>{alert.message}</Text><Text style={styles.alertMeta}>{alert.source} · {new Date(alert.occurred_at).toLocaleString()}</Text><Text style={alert.severity === "critical" ? styles.warning : styles.alertSeverity}>{alert.severity.toUpperCase()}</Text></Card>) : !loading && !error ? <Text style={styles.muted}>Aucune alerte active.</Text> : null}</ScrollView>;
+  useFocusEffect(
+    useCallback(() => {
+      void refresh();
+      const timer = setInterval(() => void refresh(), 30000);
+      return () => clearInterval(timer);
+    }, [refresh]),
+  );
+
+  return (
+    <ScrollView
+      style={styles.page}
+      refreshControl={
+        <RefreshControl
+          refreshing={refreshing}
+          onRefresh={() => {
+            setRefreshing(true);
+            void refresh();
+          }}
+        />
+      }
+    >
+      <Text style={styles.title}>Alertes actives</Text>
+      <Text style={styles.muted}>Alertes réelles reçues du service.</Text>
+      {lastUpdated ? <Text style={styles.muted}>Mise à jour : {lastUpdated.toLocaleTimeString("fr-FR")}</Text> : null}
+      <TextInput
+        value={search}
+        onChangeText={(value) => {
+          setSearch(value);
+          setOffset(0);
+        }}
+        placeholder="Rechercher une alerte"
+        accessibilityLabel="Rechercher parmi les alertes"
+        style={styles.input}
+      />
+      <TouchableOpacity
+        onPress={() => {
+          setPageSize((current) => current === 20 ? 50 : current === 50 ? 100 : 20);
+          setOffset(0);
+        }}
+      >
+        <Text style={styles.muted}>Afficher {pageSize} alertes par page</Text>
+      </TouchableOpacity>
+      {loading ? <Text style={styles.muted}>Chargement des alertes…</Text> : null}
+      {error ? <Text style={styles.warning} accessibilityRole="alert">{error}</Text> : null}
+      {alerts.length ? alerts.map((alert) => <Card key={alert.id}><Text style={styles.name}>{alert.title}</Text><Text style={styles.muted}>{alert.message}</Text><Text style={styles.alertMeta}>{alert.source} · {new Date(alert.occurred_at).toLocaleString()}</Text><Text style={alert.severity === "critical" ? styles.warning : styles.alertSeverity}>{alert.severity.toUpperCase()}</Text></Card>) : !loading && !error ? <Text style={styles.muted}>Aucune alerte active.</Text> : null}
+      <View style={styles.pagination}>
+        <TouchableOpacity
+          disabled={offset === 0}
+          onPress={() => setOffset((current) => Math.max(0, current - pageSize))}
+        ><Text style={styles.alertSeverity}>Précédent</Text></TouchableOpacity>
+        <Text style={styles.muted}>Page {Math.floor(offset / pageSize) + 1} · {total} alertes</Text>
+        <TouchableOpacity
+          disabled={offset + alerts.length >= total}
+          onPress={() => setOffset((current) => current + pageSize)}
+        ><Text style={styles.alertSeverity}>Suivant</Text></TouchableOpacity>
+      </View>
+    </ScrollView>
+  );
 }
 
 export function CheckoutScreen() {
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const cart = useCart();
+  const { tokenPair } = useAuth();
   const [loading, setLoading] = useState(false);
   const [key, setKey] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [retryable, setRetryable] = useState(false);
   const [completedOrderId, setCompletedOrderId] = useState<number | null>(null);
+  const [paymentOutcome, setPaymentOutcome] = useState<"accepted" | "refused" | null>(null);
 
   async function pay() {
     if (!cart.items.length || loading) return;
     setLoading(true);
-    setMessage(null);
+    setMessage("Commande en cours de traitement…");
     setRetryable(false);
     try {
       const idempotencyKey = key || await getOrCreateOrderIdempotencyKey();
       setKey(idempotencyKey);
-      void sendClickstreamEvent("CHECKOUT_STARTED");
-      const created = await apiRequest<{ id: number }>("/api/orders", {
+      const created = await apiRequest<{ id: number; status: string }>("/api/orders", {
         method: "POST",
         body: JSON.stringify({
           items: cart.items.map((item) => ({
             product_id: item.product.productId,
             quantity: item.quantity,
           })),
+          ...(environment.paymentSimulationEnabled
+            ? { payment_outcome: paymentOutcome }
+            : {}),
         }),
       }, idempotencyKey);
+      if (created.status !== "PAID") {
+        setMessage(`Résultat à vérifier pour la commande #${created.id}. Reprenez avec la même clé, sans créer une nouvelle commande.`);
+        setRetryable(true);
+        return;
+      }
       await clearOrderIdempotencyKey(201);
       setCompletedOrderId(created.id);
       setKey("");
       cart.clear();
+      navigation.navigate("OrderTracking", { orderId: created.id });
     } catch (cause) {
       const status =
         typeof cause === "object" && cause !== null && "status" in cause &&
@@ -104,10 +178,14 @@ export function CheckoutScreen() {
       } else if (status === 409) {
         setMessage("Le stock ou le catalogue a changé. Vérifiez votre panier.");
       } else if (status === 422) {
-        setMessage("La commande ne peut pas être traitée. Vérifiez les produits et les quantités.");
-      } else {
-        setMessage("La confirmation n’a pas abouti. Vous pouvez réessayer sans risque de doublon.");
+        setMessage(environment.paymentSimulationEnabled && paymentOutcome === "refused"
+          ? "Paiement refusé par le simulateur. La commande n’est pas payée."
+          : "La commande ne peut pas être traitée. Vérifiez les produits et les quantités.");
+      } else if (status === 503 || status === 429 || !status) {
+        setMessage("Résultat à vérifier auprès du service avant une nouvelle tentative. Vous pouvez reprendre avec la même clé sans créer de doublon.");
         setRetryable(true);
+      } else {
+        setMessage("La commande n’a pas pu être confirmée. Réessayez après avoir vérifié votre panier.");
       }
     } finally {
       setLoading(false);
@@ -117,19 +195,48 @@ export function CheckoutScreen() {
     <ScrollView style={styles.page}>
       <Text style={styles.title}>Finaliser la commande</Text>
       <Text style={styles.total}>Total : {formatCentsToEur(cart.totalCents)}</Text>
+      {!tokenPair ? (
+        <Card>
+          <Text style={styles.muted}>Vous pouvez parcourir le marché sans compte. Connectez-vous uniquement pour confirmer votre commande.</Text>
+          <TouchableOpacity style={styles.button} onPress={() => navigation.navigate("Login")}>
+            <Text style={styles.buttonText}>Se connecter pour commander</Text>
+          </TouchableOpacity>
+        </Card>
+      ) : null}
+      {tokenPair && environment.paymentSimulationEnabled ? (
+        <View style={styles.paymentOptions}>
+          <Text style={styles.name}>Mode de test — aucune donnée bancaire n’est demandée.</Text>
+          <TouchableOpacity
+            style={[styles.paymentOption, paymentOutcome === "accepted" && styles.paymentOptionSelected]}
+            onPress={() => setPaymentOutcome("accepted")}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: paymentOutcome === "accepted" }}
+          >
+            <Text style={styles.paymentOptionText}>Paiement accepté</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.paymentOption, paymentOutcome === "refused" && styles.paymentOptionSelected]}
+            onPress={() => setPaymentOutcome("refused")}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: paymentOutcome === "refused" }}
+          >
+            <Text style={styles.paymentOptionText}>Paiement refusé</Text>
+          </TouchableOpacity>
+        </View>
+      ) : null}
       {message ? <Text style={styles.warning} accessibilityRole="alert">{message}</Text> : null}
       {completedOrderId !== null ? (
         <Card>
           <Text style={styles.name}>Commande #{completedOrderId} confirmée.</Text>
         </Card>
-      ) : (
+      ) : tokenPair ? (
         <SubmitButton
           label={retryable ? "Réessayer la confirmation" : "Confirmer la commande"}
           loading={loading}
-          disabled={!cart.items.length}
+          disabled={!cart.items.length || loading || (environment.paymentSimulationEnabled && !paymentOutcome)}
           onPress={() => void pay()}
         />
-      )}
+      ) : null}
     </ScrollView>
   );
 }
@@ -223,4 +330,4 @@ export function OrderTrackingScreen({ route }: NativeStackScreenProps<RootStackP
     </ScrollView>
   );
 }
-const styles = StyleSheet.create({ page: { flex: 1, backgroundColor: theme.bg, padding: 16 }, title: { fontSize: 24, color: theme.ink, fontWeight: "700", marginBottom: 16 }, name: { color: theme.ink, fontWeight: "700" }, price: { fontFamily: theme.fontMono, fontWeight: "700", marginTop: 6 }, muted: { color: theme.muted }, orderHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }, alertMeta: { color: theme.muted, fontSize: 12, marginTop: 8 }, alertSeverity: { color: theme.accent, fontWeight: "700", marginTop: 6 }, camera: { flex: 1, borderRadius: theme.radius.md }, input: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.line, borderRadius: theme.radius.md, padding: 12, marginVertical: 12 }, button: { backgroundColor: theme.accent, borderRadius: theme.radius.md, padding: 14, alignItems: "center", marginVertical: 8 }, buttonText: { color: "#FFF", fontWeight: "700" }, quantity: { flexDirection: "row", alignItems: "center", justifyContent: "flex-end", marginTop: 8 }, quantityButton: { fontSize: 24, color: theme.accent, paddingHorizontal: 12 }, quantityText: { fontFamily: theme.fontMono }, warning: { color: theme.warn, backgroundColor: theme.warnBg, padding: 12, borderRadius: theme.radius.md, marginVertical: 8 }, total: { fontFamily: theme.fontMono, fontWeight: "700", fontSize: 18, marginVertical: 10 } });
+const styles = StyleSheet.create({ page: { flex: 1, backgroundColor: theme.bg, padding: 16 }, title: { fontSize: 24, color: theme.ink, fontWeight: "700", marginBottom: 16 }, name: { color: theme.ink, fontWeight: "700" }, price: { fontFamily: theme.fontMono, fontWeight: "700", marginTop: 6 }, muted: { color: theme.muted }, paymentOptions: { gap: 8, marginBottom: 14 }, paymentOption: { borderWidth: 1, borderColor: theme.line, borderRadius: theme.radius.md, padding: 12, backgroundColor: theme.card }, paymentOptionSelected: { borderColor: theme.accent, backgroundColor: theme.accentSoft }, paymentOptionText: { color: theme.ink, fontWeight: "600" }, orderHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }, alertMeta: { color: theme.muted, fontSize: 12, marginTop: 8 }, alertSeverity: { color: theme.accent, fontWeight: "700", marginTop: 6 }, pagination: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 12 }, camera: { flex: 1, borderRadius: theme.radius.md }, input: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.line, borderRadius: theme.radius.md, padding: 12, marginVertical: 12 }, button: { backgroundColor: theme.accent, borderRadius: theme.radius.md, padding: 14, alignItems: "center", marginVertical: 8 }, buttonText: { color: "#FFF", fontWeight: "700" }, warning: { color: theme.warn, backgroundColor: theme.warnBg, padding: 12, borderRadius: theme.radius.md, marginVertical: 8 }, total: { fontFamily: theme.fontMono, fontWeight: "700", fontSize: 18, marginVertical: 10 } });

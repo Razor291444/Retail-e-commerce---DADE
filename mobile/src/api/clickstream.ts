@@ -14,18 +14,16 @@ async function getSessionId(): Promise<string> {
 
 export async function sendClickstreamEvent(event: "QR_SCAN" | "CART_ADD" | "PRODUCT_VIEW" | "CHECKOUT_STARTED", data: Record<string, unknown> = {}): Promise<void> {
   const endpoint = `${environment.gatewayUrl}/v1/clickstream-events`;
-  try {
-    const response = await fetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "X-Request-ID": createUuidV4() },
-      body: JSON.stringify({
-        event,
-        timestamp: new Date().toISOString(),
-        data: { ...data, session_id: await getSessionId() },
-      }),
-    });
-    if (!response.ok) return;
-  } catch {
-    return;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Request-ID": createUuidV4() },
+    body: JSON.stringify({
+      event,
+      timestamp: new Date().toISOString(),
+      data: { ...data, session_id: await getSessionId() },
+    }),
+  });
+  if (!response.ok) {
+    throw new Error("L’événement n’a pas pu être transmis au service.");
   }
 }

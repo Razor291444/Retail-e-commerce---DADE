@@ -216,7 +216,7 @@ Tous les dossiers ne sont pas obligatoires dans chaque microservice. Leur prése
 ## 4. Gateway Traefik
 
 Traefik, configuré dans `docker-compose.yml`, est le point d'entrée HTTP unique
-des clients. Le port hôte est `8080`; les ports API des services métier ne sont
+des clients. Le port hôte est `80`; les ports API des services métier ne sont
 pas publiés sur l'hôte.
 
 | Chemin externe | Service cible |

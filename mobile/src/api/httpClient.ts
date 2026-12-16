@@ -31,6 +31,17 @@ async function readJsonResponse<T>(response: Response): Promise<T> {
   }
 }
 
+function networkError(cause: unknown): ApiErrorShape {
+  const timedOut = cause instanceof Error && cause.name === "AbortError";
+  return {
+    status: timedOut ? 408 : 503,
+    message: timedOut
+      ? mapApiError(408)
+      : "Impossible de joindre les services. Vérifiez votre connexion puis réessayez.",
+    code: timedOut ? "TIMEOUT" : "NETWORK_ERROR",
+  };
+}
+
 export async function getAccessToken(): Promise<string | null> {
   return getStoredValue("remarket.access_token");
 }
@@ -42,7 +53,7 @@ async function refreshAccessToken(): Promise<string | null> {
     if (!refreshToken) return null;
     try {
       const response = await fetchWithTimeout(
-        `${environment.gatewayUrl}${environment.restBasePath}/auth/refresh`,
+        `${environment.gatewayUrl}${environment.authBasePath}/refresh`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Request-ID": createUuidV4() },
@@ -81,7 +92,7 @@ export async function revokeSession(): Promise<void> {
     });
     if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
     return fetchWithTimeout(
-      `${environment.gatewayUrl}${environment.restBasePath}/auth/logout`,
+      `${environment.gatewayUrl}${environment.authBasePath}/logout`,
       {
         method: "POST",
         headers,
@@ -126,12 +137,8 @@ export async function apiRequest<T>(
   let response: Response;
   try {
     response = await fetchWithTimeout(targetUrl, { ...init, headers }, environment.timeoutMs);
-  } catch {
-    throw {
-      status: 503,
-      message: "Impossible de joindre l'API. Vérifiez l'adresse de la passerelle, le réseau et que les services Auth et Gateway sont démarrés.",
-      code: "NETWORK_ERROR",
-    } satisfies ApiErrorShape;
+  } catch (cause) {
+    throw networkError(cause);
   }
 
   if (response.status === 401 && !path.includes("/auth/")) {
@@ -144,7 +151,11 @@ export async function apiRequest<T>(
       throw { status: 401, message: "Session expirée ou code invalide" } satisfies ApiErrorShape;
     }
     headers.set("Authorization", `Bearer ${refreshed}`);
-    response = await fetchWithTimeout(targetUrl, { ...init, headers }, environment.timeoutMs);
+    try {
+      response = await fetchWithTimeout(targetUrl, { ...init, headers }, environment.timeoutMs);
+    } catch (cause) {
+      throw networkError(cause);
+    }
   }
 
   if (!response.ok) {

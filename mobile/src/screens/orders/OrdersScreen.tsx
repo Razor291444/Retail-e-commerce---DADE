@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
 } from "react-native";
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
@@ -15,6 +16,7 @@ import { apiRequest } from "../../api/httpClient";
 import { Card } from "../../components/common/Card";
 import { EmptyState, ErrorState, LoadingState } from "../../components/common/States";
 import { StatusBadge } from "../../components/common/StatusBadge";
+import { useAuth } from "../../store/AuthContext";
 import { theme } from "../../theme/tokens";
 import type { ApiErrorShape } from "../../types/models";
 import type { MainTabsParamList, RootStackParamList } from "../../navigation/types";
@@ -68,15 +70,30 @@ function formatDate(value: string) {
 type Props = BottomTabScreenProps<MainTabsParamList, "Orders">;
 
 export function OrdersScreen({ navigation }: Props) {
+  const { tokenPair } = useAuth();
   const [orders, setOrders] = useState<MobileOrder[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<ApiErrorShape | Error | null>(null);
+  const [search, setSearch] = useState("");
+  const [pageSize, setPageSize] = useState(20);
+  const [offset, setOffset] = useState(0);
 
   const loadOrders = useCallback(async () => {
     setError(null);
+    if (!tokenPair) {
+      setError({ status: 401, message: "Connectez-vous pour consulter vos commandes." });
+      setLoading(false);
+      setRefreshing(false);
+      return;
+    }
     try {
-      const result = await apiRequest<MobileOrder[]>("/api/orders?limit=200");
+      const params = new URLSearchParams({
+        limit: String(pageSize),
+        offset: String(offset),
+      });
+      if (search.trim()) params.set("search", search.trim());
+      const result = await apiRequest<MobileOrder[]>(`/api/orders?${params.toString()}`);
       setOrders(result);
     } catch (cause: unknown) {
       setError(toApiError(cause));
@@ -84,14 +101,15 @@ export function OrdersScreen({ navigation }: Props) {
       setLoading(false);
       setRefreshing(false);
     }
-  }, []);
+  }, [offset, pageSize, search, tokenPair]);
 
   useFocusEffect(
     useCallback(() => {
       void loadOrders();
+      if (!tokenPair) return;
       const timer = setInterval(() => void loadOrders(), 15_000);
       return () => clearInterval(timer);
-    }, [loadOrders]),
+    }, [loadOrders, tokenPair]),
   );
 
   return (
@@ -113,14 +131,41 @@ export function OrdersScreen({ navigation }: Props) {
           <Text style={styles.eyebrow}>ESPACE CLIENT</Text>
           <Text style={styles.title}>Mes commandes</Text>
           <Text style={styles.subtitle}>
-            Les 200 commandes les plus récentes, actualisées régulièrement depuis le service Commandes.
+            Historique actualisé depuis le service Commandes.
           </Text>
         </View>
+        <TextInput
+          value={search}
+          onChangeText={(value) => {
+            setSearch(value);
+            setOffset(0);
+          }}
+          placeholder="Rechercher par numéro ou statut"
+          accessibilityLabel="Rechercher dans les commandes"
+          style={styles.search}
+        />
+        <Pressable
+          onPress={() => {
+            setPageSize((current) => current === 20 ? 50 : current === 50 ? 100 : 20);
+            setOffset(0);
+          }}
+          accessibilityRole="button"
+        >
+          <Text style={styles.subtitle}>Afficher {pageSize} commandes par page</Text>
+        </Pressable>
 
         {loading ? <LoadingState label="Chargement des commandes…" /> : null}
         {!loading && error ? (
           <ErrorState
             error={error}
+            messageOverride={
+              !tokenPair ? "Connectez-vous pour consulter vos commandes." : undefined
+            }
+            onLogin={() =>
+              navigation
+                .getParent<NativeStackNavigationProp<RootStackParamList>>()
+                ?.navigate("Login")
+            }
             onRetry={() => {
               setLoading(true);
               void loadOrders();
@@ -162,6 +207,25 @@ export function OrdersScreen({ navigation }: Props) {
               </Pressable>
             ))
           : null}
+        {!loading && !error ? (
+          <View style={styles.pagination}>
+            <Pressable
+              onPress={() => setOffset((current) => Math.max(0, current - pageSize))}
+              disabled={offset === 0}
+              accessibilityRole="button"
+            >
+              <Text style={styles.paginationText}>Précédent</Text>
+            </Pressable>
+            <Text style={styles.date}>Page {Math.floor(offset / pageSize) + 1}</Text>
+            <Pressable
+              onPress={() => setOffset((current) => current + pageSize)}
+              disabled={orders.length < pageSize}
+              accessibilityRole="button"
+            >
+              <Text style={styles.paginationText}>Suivant</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -203,4 +267,7 @@ const styles = StyleSheet.create({
     marginTop: theme.spacing.md,
   },
   date: { color: theme.muted, fontSize: 12, marginTop: theme.spacing.xs },
+  search: { backgroundColor: theme.card, borderColor: theme.line, borderWidth: 1, borderRadius: theme.radius.md, paddingHorizontal: 12, paddingVertical: 10, color: theme.ink },
+  pagination: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 8 },
+  paginationText: { color: theme.accent, fontWeight: "700" },
 });

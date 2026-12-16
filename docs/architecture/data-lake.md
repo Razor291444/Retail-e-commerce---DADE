@@ -14,7 +14,7 @@ flowchart LR
     INGEST --> META[(PostgreSQL lake_catalog)]
 ```
 
-RustFS et le worker d'ingestion tournent tous deux dans Docker Compose. Le répertoire hôte `Storage/datalake` est monté dans RustFS sur `/data` et conserve ses données après l'arrêt des conteneurs. L'API S3 est accessible au worker sur `http://rustfs:9000`; la console est publiée sur `http://localhost:9001`. Le worker Python écrit des objets Parquet compressés Zstandard et conserve également une copie JSONL dans `raw` pour l'audit. Les objets sont organisés par zone, dataset et date d'ingestion :
+RustFS et le worker d'ingestion tournent tous deux dans Docker Compose. Le répertoire hôte `Storage/datalake` est monté dans RustFS sur `/data` et conserve ses données après l'arrêt des conteneurs. L'API S3 est accessible au worker sur `http://rustfs:9000`; la console est publiée sur `http://localhost:19001` par défaut (modifiable avec `RUSTFS_CONSOLE_PORT`). Le worker Python écrit des objets Parquet compressés Zstandard et conserve également une copie JSONL dans `raw` pour l'audit. Les objets sont organisés par zone, dataset et date d'ingestion :
 
 ```text
 s3://remarket-lake/
@@ -88,11 +88,11 @@ ORDER BY started_at DESC;
 ## Démarrage et vérification
 
 1. Créer ou compléter `.env` à partir de `.env.example` et remplacer les valeurs de démonstration, notamment les identifiants RustFS.
-2. Arrêter RustFS Launcher s'il est actif afin de libérer les ports `9000` et `9001`.
+2. Vérifier que les ports hôtes `9000` et `RUSTFS_CONSOLE_PORT` sont disponibles.
 3. Démarrer `docker compose up --build`. Compose démarre RustFS avec `Storage/datalake` monté en `/data`; le bucket `remarket-lake` est créé automatiquement. Le service ponctuel `postgres-schema` applique `Storage/postgres/market_postgres_schema.sql` après que PostgreSQL est sain, y compris sur un volume existant, avant le démarrage des services qui en dépendent. Cette application est idempotente et ne réinitialise pas le volume.
 4. Créer/charger les données métier via l'application ou `Storage/data-generator/market_datagen.py`.
 5. Suivre `docker compose logs -f data-lake`. Une exécution batch initiale doit être suivie de logs `Batch ...`; les commandes créées ensuite donnent `Streaming orders.events`.
-6. Vérifier les objets dans le bucket `remarket-lake` via la console RustFS (`http://localhost:9001`) et le catalogue SQL dans la base `remarket`.
+6. Vérifier les objets dans le bucket `remarket-lake` via la console RustFS (`http://localhost:19001` par défaut) et le catalogue SQL dans la base `remarket`.
 
 `Storage/datalake` est le répertoire de stockage interne de RustFS : il contiendra les fichiers gérés par le serveur, pas une arborescence directement navigable `raw/staging/curated/consumption`. Les zones sont des préfixes d'objets dans le bucket et se consultent via la console ou l'API S3. Ne modifiez pas manuellement le contenu de ce répertoire lorsque RustFS est en marche.
 

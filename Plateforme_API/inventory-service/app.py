@@ -359,29 +359,65 @@ def health():
 @app.get("/api/inventory")
 def list_stock(
     product_id: int | None = Query(default=None, gt=0),
+    product_ids: list[int] | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ):
+    if product_ids is not None and (
+        not product_ids or any(value <= 0 for value in product_ids)
+    ):
+        raise HTTPException(422, "product_ids must contain positive product IDs")
+    if product_id is not None and product_ids is not None:
+        raise HTTPException(422, "Use product_id or product_ids, not both")
     with psycopg.connect(DATABASE_URL) as conn:
         count = conn.execute(
-            "SELECT COUNT(*) FROM inventory.stock WHERE (%s::integer IS NULL OR product_id=%s::integer)",
-            (product_id, product_id),
+            """
+            SELECT COUNT(*) FROM inventory.stock
+            WHERE (%s::integer IS NULL OR product_id=%s::integer)
+              AND (%s::integer[] IS NULL OR product_id=ANY(%s::integer[]))
+            """,
+            (product_id, product_id, product_ids, product_ids),
         ).fetchone()[0]
         rows = conn.execute(
             """
             SELECT product_id,warehouse_id,quantity,reserved_quantity,reorder_threshold,updated_at
             FROM inventory.stock
             WHERE (%s::integer IS NULL OR product_id=%s::integer)
+              AND (%s::integer[] IS NULL OR product_id=ANY(%s::integer[]))
             ORDER BY product_id,warehouse_id
             LIMIT %s OFFSET %s
             """,
-            (product_id, product_id, limit, offset),
+            (product_id, product_id, product_ids, product_ids, limit, offset),
         ).fetchall()
     return {
         "items": [_stock_dict(row) for row in rows],
         "total": count,
         "limit": limit,
         "offset": offset,
+    }
+
+
+@app.get("/api/inventory/availability")
+def list_product_availability(
+    product_ids: list[int] = Query(min_length=1),
+):
+    if any(product_id <= 0 for product_id in product_ids):
+        raise HTTPException(422, "product_ids must contain positive product IDs")
+    with psycopg.connect(DATABASE_URL) as conn:
+        rows = conn.execute(
+            """
+            SELECT product_id, SUM(quantity-reserved_quantity)::integer
+            FROM inventory.stock
+            WHERE product_id=ANY(%s::integer[])
+            GROUP BY product_id
+            """,
+            (product_ids,),
+        ).fetchall()
+    return {
+        "items": [
+            {"product_id": row[0], "available_quantity": row[1]}
+            for row in rows
+        ]
     }
 
 

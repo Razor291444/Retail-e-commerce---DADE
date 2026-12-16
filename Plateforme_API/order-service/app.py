@@ -4,10 +4,11 @@ import json
 import os
 import time
 import uuid
+from typing import Literal
 
 import httpx
 import psycopg
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from common.security import authorize, configure_json_logging, install_security
@@ -21,6 +22,7 @@ AUTH_URL = os.getenv("AUTH_URL", "http://java-auth-service:8005")
 CATALOG_URL = os.getenv("CATALOG_URL", "http://catalog-service:8000")
 INVENTORY_URL = os.getenv("INVENTORY_URL", "http://inventory-service:8000")
 PAYMENT_URL = os.getenv("PAYMENT_URL", "http://java-payment-service:8006")
+PAYMENT_SIMULATION_ENABLED = os.getenv("PAYMENT_SIMULATION_ENABLED", "false").lower() == "true"
 SERVICE_ACCOUNT_EMAIL = os.getenv("SERVICE_ACCOUNT_EMAIL", "")
 SERVICE_ACCOUNT_PASSWORD = os.getenv("SERVICE_ACCOUNT_PASSWORD", "")
 SERVICE_ACCOUNT_ACCESS_TOKEN = ""
@@ -33,6 +35,14 @@ ORDER_READ_ROLES = {"admin", "analyst", "logistics", "customer"}
 ORDER_CREATE_ROLES = {"admin", "customer"}
 ORDER_UPDATE_ROLES = {"admin", "logistics"}
 SERVICE_ACCOUNT_ROLES = {"admin", "service_account"}
+ORDER_STATUSES = {
+    "PENDING",
+    "PAID",
+    "PREPARING",
+    "DELIVERED",
+    "PAYMENT_FAILED",
+    "CANCELLED",
+}
 
 
 class Item(BaseModel):
@@ -44,6 +54,7 @@ class Item(BaseModel):
 
 class OrderRequest(BaseModel):
     items: list[Item] = Field(min_length=1)
+    payment_outcome: Literal["accepted", "refused"] | None = None
 
 
 class OrderStatusRequest(BaseModel):
@@ -214,15 +225,7 @@ def _create_order_record(
     products: list[dict],
     idempotency_key: str,
 ) -> tuple[int, uuid.UUID, bool]:
-    request_hash = hashlib.sha256(
-        json.dumps(
-            [
-                {"product_id": item.product_id, "quantity": item.quantity}
-                for item in body.items
-            ],
-            separators=(",", ":"),
-        ).encode()
-    ).hexdigest()
+    request_hash = _order_request_hash(body)
     payment_reference = uuid.uuid4()
     total = sum(
         product["quantity"] * product["unit_price_cents"] for product in products
@@ -292,6 +295,19 @@ def _create_order_record(
     return order[0], order[5], False
 
 
+def _order_request_hash(body: OrderRequest) -> str:
+    payload = {
+        "items": [
+            {"product_id": item.product_id, "quantity": item.quantity}
+            for item in body.items
+        ],
+        "payment_outcome": body.payment_outcome,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
 async def _compensate_reservations(
     client: httpx.AsyncClient,
     token: str,
@@ -335,7 +351,8 @@ async def create_order(
         items=[
             Item(product_id=product_id, quantity=quantity)
             for product_id, quantity in sorted(aggregated.items())
-        ]
+        ],
+        payment_outcome=body.payment_outcome,
     )
     try:
         customer_subject = uuid.UUID(claims["sub"])
@@ -349,6 +366,8 @@ async def create_order(
         raise HTTPException(400, "Idempotency-Key must be a UUID") from exc
     if not key:
         raise HTTPException(400, "Idempotency-Key is required")
+    if body.payment_outcome is not None and not PAYMENT_SIMULATION_ENABLED:
+        raise HTTPException(403, "Payment simulation is disabled")
 
     try:
         async with httpx.AsyncClient(timeout=10) as client:
@@ -430,6 +449,11 @@ async def create_order(
                             product["quantity"] * product["unit_price_cents"]
                             for product in products
                         ),
+                        **(
+                            {"simulation_outcome": body.payment_outcome}
+                            if body.payment_outcome is not None
+                            else {}
+                        ),
                     },
                 )
             except httpx.HTTPError as exc:
@@ -487,9 +511,18 @@ async def create_order(
 
 
 @app.get("/api/orders")
-def list_orders(request: Request, limit: int = 100):
+def list_orders(
+    request: Request,
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    search: str | None = Query(default=None, max_length=100),
+    status_filter: str | None = Query(default=None, alias="status"),
+):
     claims = authorize(request, ORDER_READ_ROLES)
-    normalized_limit = min(max(limit, 1), 200)
+    if status_filter is not None and status_filter not in ORDER_STATUSES:
+        raise HTTPException(422, "Unsupported order status filter")
+    normalized_search = search.strip() if search and search.strip() else None
+    search_pattern = f"%{normalized_search}%" if normalized_search else None
     with psycopg.connect(DATABASE_URL) as conn:
         if not set(claims["roles"]).intersection({"admin", "analyst", "logistics"}):
             try:
@@ -499,14 +532,35 @@ def list_orders(request: Request, limit: int = 100):
             rows = conn.execute(
                 "SELECT o.id,o.customer_id,o.status,o.total_cents,o.created_at "
                 "FROM orders.orders o JOIN orders.customers c ON c.id=o.customer_id "
-                "WHERE c.auth_subject=%s ORDER BY o.created_at DESC LIMIT %s",
-                (subject, normalized_limit),
+                "WHERE c.auth_subject=%s AND (%s::text IS NULL OR o.status=%s) AND "
+                "(%s::text IS NULL OR CAST(o.id AS text) ILIKE %s OR o.status ILIKE %s) "
+                "ORDER BY o.created_at DESC LIMIT %s OFFSET %s",
+                (
+                    subject,
+                    status_filter,
+                    status_filter,
+                    normalized_search,
+                    search_pattern,
+                    search_pattern,
+                    limit,
+                    offset,
+                ),
             ).fetchall()
         else:
             rows = conn.execute(
                 "SELECT id,customer_id,status,total_cents,created_at "
-                "FROM orders.orders ORDER BY created_at DESC LIMIT %s",
-                (normalized_limit,),
+                "FROM orders.orders WHERE (%s::text IS NULL OR status=%s) AND "
+                "(%s::text IS NULL OR CAST(id AS text) ILIKE %s OR status ILIKE %s) "
+                "ORDER BY created_at DESC LIMIT %s OFFSET %s",
+                (
+                    status_filter,
+                    status_filter,
+                    normalized_search,
+                    search_pattern,
+                    search_pattern,
+                    limit,
+                    offset,
+                ),
             ).fetchall()
     return [
         {
