@@ -1,5 +1,4 @@
-import { environment } from "../config/environment";
-import { getAccessToken } from "./httpClient";
+import { apiRequest } from "./httpClient";
 
 export type AlertItem = {
   id: string;
@@ -13,16 +12,8 @@ export type AlertItem = {
 };
 
 export async function fetchActiveAlerts(): Promise<AlertItem[]> {
-  const headers = new Headers();
-  const token = await getAccessToken();
-  if (token) headers.set("Authorization", `Bearer ${token}`);
-  const response = await fetch(
-    `${environment.gatewayUrl}/api/alerts?active_only=true&limit=50`,
-    { headers, signal: AbortSignal.timeout(environment.timeoutMs) },
+  const result = await apiRequest<{ items: AlertItem[] }>(
+    "/api/alerts?active_only=true&limit=50",
   );
-  if (!response.ok) {
-    throw new Error(`Impossible de charger les alertes (${response.status}).`);
-  }
-  const result = await response.json() as { items: AlertItem[] };
   return result.items;
 }

@@ -343,10 +343,6 @@ configure_observability(app, "inventory-service")
 
 
 
-class ReservationRequest(StockChange):
-    order_id: int
-
-
 class WarehouseChange(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     city: str | None = None
@@ -368,14 +364,14 @@ def list_stock(
 ):
     with psycopg.connect(DATABASE_URL) as conn:
         count = conn.execute(
-            "SELECT COUNT(*) FROM inventory.stock WHERE (%s IS NULL OR product_id=%s)",
+            "SELECT COUNT(*) FROM inventory.stock WHERE (%s::integer IS NULL OR product_id=%s::integer)",
             (product_id, product_id),
         ).fetchone()[0]
         rows = conn.execute(
             """
             SELECT product_id,warehouse_id,quantity,reserved_quantity,reorder_threshold,updated_at
             FROM inventory.stock
-            WHERE (%s IS NULL OR product_id=%s)
+            WHERE (%s::integer IS NULL OR product_id=%s::integer)
             ORDER BY product_id,warehouse_id
             LIMIT %s OFFSET %s
             """,

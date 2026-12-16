@@ -25,6 +25,31 @@ function apiUrl(path: string): string {
   return `${GATEWAY_BASE}/v1${normalized}`;
 }
 
+function defaultErrorMessage(status: number): string {
+  if (status === 401) return "Votre session a expiré. Reconnectez-vous.";
+  if (status === 403) return "Votre compte ne permet pas cette action.";
+  if (status === 404) return "La ressource demandée est introuvable.";
+  if (status === 409) return "Cette opération est en conflit avec les données actuelles.";
+  if (status === 422) return "Les informations fournies ne sont pas valides.";
+  if (status === 429) return "Trop de requêtes. Patientez avant de réessayer.";
+  if (status >= 500) return "Un service requis est momentanément indisponible.";
+  return "La requête n’a pas pu être traitée.";
+}
+
+async function readJsonResponse<T>(response: Response): Promise<T> {
+  try {
+    const body = await response.text();
+    if (!body.trim()) throw new Error("empty response");
+    return JSON.parse(body) as T;
+  } catch {
+    throw new ApiError(
+      "Le service a renvoyé une réponse inattendue. Vérifiez la passerelle API puis réessayez.",
+      response.status >= 400 ? response.status : 502,
+      "INVALID_RESPONSE",
+    );
+  }
+}
+
 export function getStoredAccessToken(): string | null {
   return (
     window.localStorage.getItem(ACCESS_TOKEN_KEY) ??
@@ -78,10 +103,10 @@ async function refreshAccessToken(): Promise<string | null> {
         signal: AbortSignal.timeout(8000),
       });
       if (!response.ok) return null;
-      const data = (await response.json()) as {
+      const data = await readJsonResponse<{
         access_token: string;
         refresh_token?: string;
-      };
+      }>(response);
       storeAuthTokens(data.access_token, data.refresh_token);
       return data.access_token;
     } catch {
@@ -139,12 +164,12 @@ export async function requestJson<T>(
   if (!response.ok) {
     let payload: { message?: string; detail?: string; code?: string } = {};
     try {
-      payload = await response.json();
+      payload = await readJsonResponse<typeof payload>(response);
     } catch {
-      // Non-JSON error body
+      // Use the status-based message for non-JSON error pages.
     }
     throw new ApiError(
-      payload.message || payload.detail || response.statusText,
+      payload.message || payload.detail || defaultErrorMessage(response.status),
       response.status,
       payload.code,
       Number(response.headers.get("Retry-After") || 0) || undefined,
@@ -152,7 +177,7 @@ export async function requestJson<T>(
   }
 
   if (response.status === 204) return undefined as T;
-  return response.json() as Promise<T>;
+  return readJsonResponse<T>(response);
 }
 
 export const httpClient = {

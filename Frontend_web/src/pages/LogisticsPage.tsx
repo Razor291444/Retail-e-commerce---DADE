@@ -21,13 +21,13 @@ function getInventoryErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiError) {
     if (error.status === 401) return 'Votre session a expiré. Reconnectez-vous.';
     if (error.status === 403) return 'Votre compte ne permet pas cette action.';
-    if (error.status === 404) return 'Cet emplacement de stock est introuvable.';
+    if (error.status === 404) return 'La ressource de stock est introuvable. Actualisez puis réessayez.';
     if (error.status === 409) return 'La quantité ne peut pas être inférieure au stock réservé.';
     if (error.status === 422) return 'La quantité ou le seuil saisi n’est pas valide.';
     if (error.status === 429) return 'Trop de requêtes. Patientez avant de réessayer.';
-    if (error.status >= 500) return 'Le service Inventaire est momentanément indisponible.';
+    if (error.status >= 500) return 'Le service Inventaire est momentanément indisponible. Réessayez dans quelques instants.';
   }
-  return error instanceof Error ? error.message : fallback;
+  return fallback;
 }
 
 export const LogisticsPage: React.FC<{ userRole?: UserRole | null }> = ({

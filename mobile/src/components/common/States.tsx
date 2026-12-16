@@ -17,8 +17,7 @@ export function SubmitButton({ label, loading, onPress, disabled }: { label: str
 export function ErrorState({ error, onRetry, onLogin }: { error: ApiErrorShape | Error | null; onRetry?: () => void; onLogin?: () => void }) {
   if (!error) return null;
   const status = "status" in error ? error.status : undefined;
-  let message = error.message;
-  if (status && [401, 403, 409, 422, 429, 503].includes(status)) message = mapApiError(status);
+  const message = status ? mapApiError(status) : "Impossible de traiter votre demande. Vérifiez votre connexion puis réessayez.";
   return <View style={styles.error} accessibilityRole="alert"><Text style={styles.errorTitle}>{message}</Text>{onLogin && status === 401 ? <TouchableOpacity onPress={onLogin}><Text style={styles.link}>Retour à la connexion</Text></TouchableOpacity> : onRetry ? <TouchableOpacity onPress={onRetry}><Text style={styles.link}>Réessayer</Text></TouchableOpacity> : null}</View>;
 }
 export function EmptyState({ title, action, onAction }: { title: string; action: string; onAction: () => void }) {

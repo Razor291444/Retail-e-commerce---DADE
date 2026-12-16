@@ -3,6 +3,7 @@ import { DeviceEventEmitter } from "react-native";
 import { createUuidV4 } from "../utils/format";
 import { deleteStoredValue, getStoredValue, setStoredValue } from "../utils/storage";
 import type { ApiErrorShape, RbacRole } from "../types/models";
+import { mapApiError } from "../utils/errors";
 
 let refreshPromise: Promise<string | null> | null = null;
 
@@ -13,6 +14,20 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs: numbe
     return await fetch(url, { ...init, signal: controller.signal });
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function readJsonResponse<T>(response: Response): Promise<T> {
+  try {
+    const body = await response.text();
+    if (!body.trim()) throw new Error("empty response");
+    return JSON.parse(body) as T;
+  } catch {
+    throw {
+      status: response.status >= 400 ? response.status : 502,
+      code: "INVALID_RESPONSE",
+      message: "Le service a renvoyé une réponse inattendue. Vérifiez la passerelle API puis réessayez.",
+    } satisfies ApiErrorShape;
   }
 }
 
@@ -36,7 +51,11 @@ async function refreshAccessToken(): Promise<string | null> {
         environment.timeoutMs,
       );
       if (!response.ok) return null;
-      const data = (await response.json()) as { access_token: string; refresh_token?: string; roles?: RbacRole[] };
+      const data = await readJsonResponse<{
+        access_token: string;
+        refresh_token?: string;
+        roles?: RbacRole[];
+      }>(response);
       await setStoredValue("remarket.access_token", data.access_token);
       if (data.refresh_token) await setStoredValue("remarket.refresh_token", data.refresh_token);
       if (data.roles) await setStoredValue("remarket.roles", JSON.stringify(data.roles));
@@ -131,14 +150,14 @@ export async function apiRequest<T>(
   if (!response.ok) {
     let payload: { message?: unknown; detail?: unknown; code?: unknown } = {};
     try {
-      payload = await response.json();
+      payload = await readJsonResponse<typeof payload>(response);
     } catch {}
     const message =
       typeof payload.message === "string"
         ? payload.message
         : typeof payload.detail === "string"
           ? payload.detail
-          : response.statusText || "La requête a échoué.";
+          : mapApiError(response.status);
     throw {
       status: response.status,
       code: typeof payload.code === "string" ? payload.code : undefined,
@@ -146,5 +165,5 @@ export async function apiRequest<T>(
       retryAfterSeconds: Number(response.headers.get("Retry-After") || 0) || undefined,
     } satisfies ApiErrorShape;
   }
-  return response.status === 204 ? (undefined as T) : response.json();
+  return response.status === 204 ? (undefined as T) : readJsonResponse<T>(response);
 }

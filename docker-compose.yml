@@ -371,7 +371,12 @@ services:
       MONGO_COLLECTION: catalog
     ports: ["18082:8000"]
     depends_on: [mongodb]
-    labels: ["traefik.enable=true", "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)", "traefik.http.services.catalog.loadbalancer.server.port=8000"]
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)"
+      - "traefik.http.routers.catalog.middlewares=catalog-graphql-prefix"
+      - "traefik.http.middlewares.catalog-graphql-prefix.addprefix.prefix=/v1"
+      - "traefik.http.services.catalog.loadbalancer.server.port=8000"
   inventory-service:
     build:
       context: ./Plateforme_API

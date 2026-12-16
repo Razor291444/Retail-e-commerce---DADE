@@ -16,6 +16,7 @@ app = importlib.import_module("app")
 ReservationRequest = app.ReservationRequest
 reserve = app.reserve
 upsert_stock = app._upsert_stock
+list_stock = app.list_stock
 
 
 class FakeResult:
@@ -51,6 +52,24 @@ class FakeConnection:
         return False
 
     def execute(self, query, params):
+        if query.lstrip().startswith("SELECT COUNT(*) FROM inventory.stock"):
+            return FakeResult([(len(self.stock_rows),)])
+
+        if query.lstrip().startswith(
+            "SELECT product_id,warehouse_id,quantity,reserved_quantity,reorder_threshold,updated_at"
+        ):
+            return FakeResult([
+                (
+                    row["product_id"],
+                    row["warehouse_id"],
+                    row["quantity"],
+                    row["reserved_quantity"],
+                    row["reorder_threshold"],
+                    None,
+                )
+                for row in self.stock_rows
+            ])
+
         if "pg_advisory_xact_lock" in query:
             return FakeResult([])
 
@@ -124,6 +143,18 @@ class FakeConnection:
 
 
 class InventoryReservationTests(unittest.TestCase):
+    def test_list_stock_supports_an_unfiltered_page(self):
+        connection = FakeConnection([(1, 5, 3), (2, 10, 7)])
+
+        with patch("app.psycopg.connect", return_value=connection):
+            result = list_stock(product_id=None, limit=50, offset=0)
+
+        self.assertEqual(result["total"], 2)
+        self.assertEqual(len(result["items"]), 2)
+        self.assertTrue(
+            all("%s::integer IS NULL" in query for query, _ in connection.queries[:2])
+        )
+
     def test_reservation_allocates_only_available_units_across_warehouses(self):
         connection = FakeConnection([(1, 5, 3), (2, 10, 7)])
 

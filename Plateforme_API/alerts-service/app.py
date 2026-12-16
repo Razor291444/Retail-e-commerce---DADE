@@ -74,7 +74,7 @@ def list_alerts(
             """
             SELECT count(*) FROM analytics.alerts
             WHERE (%s = false OR resolved_at IS NULL)
-              AND (%s IS NULL OR alert_type=%s)
+              AND (%s::text IS NULL OR alert_type=%s::text)
             """,
             (active_only, alert_type, alert_type),
         ).fetchone()[0]
@@ -84,7 +84,7 @@ def list_alerts(
                    details, created_at, resolved_at
             FROM analytics.alerts
             WHERE (%s = false OR resolved_at IS NULL)
-              AND (%s IS NULL OR alert_type=%s)
+              AND (%s::text IS NULL OR alert_type=%s::text)
             ORDER BY occurred_at DESC, id DESC
             LIMIT %s OFFSET %s
             """,

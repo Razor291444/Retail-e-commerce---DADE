@@ -66,6 +66,9 @@ class AlertApiTests(unittest.TestCase):
         with patch("app.psycopg.connect", return_value=connection):
             result = app.list_alerts()
 
+        self.assertTrue(
+            all("%s::text IS NULL" in query for query, _ in connection.queries[:2])
+        )
         self.assertEqual(result["total"], 1)
         self.assertEqual(result["items"][0]["source"], "payment-service")
         self.assertEqual(result["items"][0]["type"], "payment_failed")
