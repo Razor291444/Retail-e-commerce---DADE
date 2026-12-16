@@ -110,18 +110,6 @@ services:
     volumes:
       - mongo-data:/data/db
       - ./Storage/mongodb/mongo_init.js:/docker-entrypoint-initdb.d/01-mongo-init.js:ro
-  rabbitmq:
-    image: rabbitmq:3.13-management-alpine
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-remarket}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-change_me}
-    ports: ["5672:5672", "15672:15672"]
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-
   kafka:
     image: apache/kafka:3.9.0
     ports: ["29092:29092"]
@@ -388,10 +376,14 @@ services:
     build:
       context: ./Plateforme_API
       dockerfile: inventory-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
+    environment:
+      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
     ports: ["18083:8000"]
     depends_on:
       analytics-alerts-schema:
+        condition: service_completed_successfully
+      kafka-init:
         condition: service_completed_successfully
     labels:
       - "traefik.enable=true"
@@ -429,10 +421,14 @@ services:
     build:
       context: ./Plateforme_API
       dockerfile: payment-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
+    environment:
+      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
     ports: ["18085:8000"]
     depends_on:
-      postgres-schema:
+      analytics-alerts-schema:
+        condition: service_completed_successfully
+      kafka-init:
         condition: service_completed_successfully
     labels: ["traefik.enable=true", "traefik.http.routers.payment.rule=PathPrefix(`/api/payments`)", "traefik.http.services.payment.loadbalancer.server.port=8000"]
   java-payment-service:
@@ -490,7 +486,7 @@ services:
       - "traefik.http.routers.alerts.middlewares=mobile-cors"
       - "traefik.http.services.alerts.loadbalancer.server.port=8000"
   traefik:
-    image: traefik:v3.2
+    image: traefik:v3.6.1
     command: --api.insecure=true --providers.docker=true --providers.docker.exposedbydefault=false --entrypoints.web.address=:80
     ports: ["80:80", "18088:8080"]
     volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]

@@ -10052,14 +10052,6 @@ COPY integration.product_mapping (barcode, product_id, mongo_id, mapped_at) FROM
 
 
 --
--- Data for Name: outbox; Type: TABLE DATA; Schema: inventory; Owner: -
---
-
-COPY inventory.outbox (id, aggregate_type, aggregate_id, event_type, payload, created_at, published_at) FROM stdin;
-\.
-
-
---
 -- Data for Name: warehouse; Type: TABLE DATA; Schema: inventory; Owner: -
 --
 
@@ -20840,22 +20832,6 @@ COPY orders.orders_2027_02 (id, customer_id, status, total_cents, currency, crea
 --
 
 COPY orders.orders_default (id, customer_id, status, total_cents, currency, created_at, updated_at) FROM stdin;
-\.
-
-
---
--- Data for Name: outbox; Type: TABLE DATA; Schema: orders; Owner: -
---
-
-COPY orders.outbox (id, aggregate_type, aggregate_id, event_type, payload, created_at, published_at) FROM stdin;
-\.
-
-
---
--- Data for Name: outbox; Type: TABLE DATA; Schema: payments; Owner: -
---
-
-COPY payments.outbox (id, aggregate_type, aggregate_id, event_type, payload, created_at, published_at) FROM stdin;
 \.
 
 

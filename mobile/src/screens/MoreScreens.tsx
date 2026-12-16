@@ -167,6 +167,9 @@ export function CheckoutScreen() {
       const status =
         typeof cause === "object" && cause !== null && "status" in cause &&
         typeof cause.status === "number" ? cause.status : undefined;
+      const detail =
+        typeof cause === "object" && cause !== null && "message" in cause &&
+        typeof cause.message === "string" ? cause.message : undefined;
       if (status === 409 || status === 422) {
         await clearOrderIdempotencyKey(status);
         setKey("");
@@ -176,7 +179,17 @@ export function CheckoutScreen() {
       } else if (status === 403) {
         setMessage("Ce compte ne permet pas de passer une commande.");
       } else if (status === 409) {
-        setMessage("Le stock ou le catalogue a changé. Vérifiez votre panier.");
+        if (detail === "Insufficient stock") {
+          setMessage("Stock insuffisant pour un ou plusieurs articles. Mettez votre panier à jour.");
+        } else if (/^Product \d+ is unavailable$/.test(detail ?? "")) {
+          setMessage("Un produit de votre panier n'est plus disponible dans le catalogue. Retirez-le ou actualisez-le.");
+        } else if (detail === "Idempotency key was reused with another order") {
+          setMessage("Votre panier a changé depuis une tentative précédente. Vérifiez-le puis confirmez à nouveau.");
+        } else if (detail === "Idempotent order record is unavailable") {
+          setMessage("La tentative précédente est introuvable. Actualisez votre panier avant de recommencer.");
+        } else {
+          setMessage("La commande entre en conflit avec l’état actuel du stock ou du catalogue. Vérifiez votre panier.");
+        }
       } else if (status === 422) {
         setMessage(environment.paymentSimulationEnabled && paymentOutcome === "refused"
           ? "Paiement refusé par le simulateur. La commande n’est pas payée."

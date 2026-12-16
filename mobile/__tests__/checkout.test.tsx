@@ -135,6 +135,22 @@ describe("active mobile checkout flow", () => {
     expect(clearOrderIdempotencyKey).toHaveBeenCalledWith(422);
   });
 
+  it.each([
+    ["Insufficient stock", "Stock insuffisant pour un ou plusieurs articles. Mettez votre panier à jour."],
+    ["Product 7 is unavailable", "Un produit de votre panier n'est plus disponible dans le catalogue. Retirez-le ou actualisez-le."],
+    ["Idempotency key was reused with another order", "Votre panier a changé depuis une tentative précédente. Vérifiez-le puis confirmez à nouveau."],
+    ["Idempotent order record is unavailable", "La tentative précédente est introuvable. Actualisez votre panier avant de recommencer."],
+  ])("explains a 409 conflict returned by the API: %s", async (detail, expectedMessage) => {
+    (apiRequest as jest.Mock).mockRejectedValue(Object.assign(new Error(detail), { status: 409 }));
+    const screen = render(<CheckoutScreen />);
+
+    fireEvent.press(screen.getByText("Confirmer la commande"));
+
+    await waitFor(() => expect(screen.getByText(expectedMessage)).toBeTruthy());
+    expect(clearOrderIdempotencyKey).toHaveBeenCalledWith(409);
+    expect(mockCart.clear).not.toHaveBeenCalled();
+  });
+
   it("renders the order details returned by the tracking API", async () => {
     (apiRequest as jest.Mock).mockResolvedValue({
       id: 24,

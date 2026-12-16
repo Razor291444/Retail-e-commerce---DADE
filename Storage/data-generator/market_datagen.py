@@ -559,9 +559,9 @@ class MongoSink(Sink):
 
 
 RESET_SQL = """
-TRUNCATE orders.order_items, orders.orders, orders.customers, orders.idempotency_keys, orders.outbox,
-         payments.payments, payments.outbox,
-         inventory.reservations, inventory.stock, inventory.warehouse, inventory.outbox
+TRUNCATE orders.order_items, orders.orders, orders.customers, orders.idempotency_keys,
+         orders.kafka_outbox, payments.payments, payments.kafka_outbox,
+         inventory.reservations, inventory.stock, inventory.warehouse, inventory.kafka_outbox
 RESTART IDENTITY CASCADE
 """
 RESET_AUTH_SQL = "TRUNCATE auth.refresh_tokens, auth.user_roles, auth.users RESTART IDENTITY CASCADE"

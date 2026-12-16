@@ -313,19 +313,13 @@ async def _compensate_reservations(
     token: str,
     request_id: str,
     order_id: int,
-    reserved: list[dict],
 ) -> None:
-    for product in reversed(reserved):
-        response = await client.post(
-            f"{INVENTORY_URL}/api/inventory/release",
-            headers=_request_headers(token, request_id),
-            json={
-                "order_id": order_id,
-                "product_id": product["product_id"],
-                "quantity": product["quantity"],
-            },
-        )
-        response.raise_for_status()
+    response = await client.post(
+        f"{INVENTORY_URL}/api/inventory/release",
+        headers=_request_headers(token, request_id),
+        json={"order_id": order_id},
+    )
+    response.raise_for_status()
 
 
 def _set_order_status(order_id: int, status: str) -> None:
@@ -414,7 +408,7 @@ async def create_order(
             except HTTPException:
                 if reserved:
                     await _compensate_reservations(
-                        client, token, request_id, order_id, reserved
+                        client, token, request_id, order_id
                     )
                 _set_order_status(order_id, "CANCELLED")
                 raise
@@ -426,7 +420,7 @@ async def create_order(
                     ) from exc
                 if reserved:
                     await _compensate_reservations(
-                        client, token, request_id, order_id, reserved
+                        client, token, request_id, order_id
                     )
                 _set_order_status(order_id, "CANCELLED")
                 raise HTTPException(502, "Inventory service rejected the request") from exc
@@ -463,7 +457,7 @@ async def create_order(
             if payment_response.status_code == 422:
                 if reserved:
                     await _compensate_reservations(
-                        client, token, request_id, order_id, reserved
+                        client, token, request_id, order_id
                     )
                 _set_order_status(order_id, "PAYMENT_FAILED")
                 raise HTTPException(422, "Payment was refused")
@@ -474,23 +468,18 @@ async def create_order(
             if payment_response.status_code >= 400:
                 if reserved:
                     await _compensate_reservations(
-                        client, token, request_id, order_id, reserved
+                        client, token, request_id, order_id
                     )
                 _set_order_status(order_id, "CANCELLED")
                 raise HTTPException(502, "Payment service rejected the request")
 
             try:
-                for product in products:
-                    response = await client.post(
-                        f"{INVENTORY_URL}/api/inventory/confirm",
-                        headers=_request_headers(token, request_id),
-                        json={
-                            "order_id": order_id,
-                            "product_id": product["product_id"],
-                            "quantity": product["quantity"],
-                        },
-                    )
-                    response.raise_for_status()
+                response = await client.post(
+                    f"{INVENTORY_URL}/api/inventory/confirm",
+                    headers=_request_headers(token, request_id),
+                    json={"order_id": order_id},
+                )
+                response.raise_for_status()
             except httpx.HTTPError as exc:
                 raise HTTPException(
                     503, "Payment succeeded; inventory confirmation is pending"

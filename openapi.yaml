@@ -441,8 +441,8 @@ paths:
       summary: Réserver du stock (route de compatibilité dépréciée)
       deprecated: true
       description: |
-        La réservation est conservée jusqu'à la confirmation ou la libération
-        par les événements du Saga. Si warehouse_id est absent, le stock est
+        La réservation est conservée jusqu'à sa confirmation ou sa libération
+        par les opérations HTTP du Saga. Si warehouse_id est absent, le stock est
         réparti dans l'ordre des entrepôts. Une insuffisance retourne 409 sans
         réservation partielle.
       tags: [Inventory]
@@ -470,6 +470,68 @@ paths:
                 $ref: '#/components/schemas/ReserveInventoryResponse'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
+  /api/inventory/confirm:
+    post:
+      operationId: confirmOrderInventory
+      summary: Confirmer les réservations d'une commande
+      description: Opération idempotente appelée après confirmation du paiement.
+      tags: [Inventory]
+      servers:
+        - url: http://localhost:18083
+          description: Inventaire local
+        - url: http://inventory-service:8000
+          description: Inventaire sur le réseau Docker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderReservationActionRequest'
+            example:
+              order_id: 123
+      responses:
+        '200':
+          description: Réservations confirmées
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderReservationActionResponse'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/UnexpectedError'
+
+  /api/inventory/release:
+    post:
+      operationId: releaseOrderInventory
+      summary: Libérer les réservations d'une commande
+      description: Opération idempotente utilisée pour compenser une commande.
+      tags: [Inventory]
+      servers:
+        - url: http://localhost:18083
+          description: Inventaire local
+        - url: http://inventory-service:8000
+          description: Inventaire sur le réseau Docker
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/OrderReservationActionRequest'
+            example:
+              order_id: 123
+      responses:
+        '200':
+          description: Réservations libérées
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OrderReservationActionResponse'
         '422':
           $ref: '#/components/responses/ValidationError'
         default:
@@ -511,12 +573,13 @@ paths:
           $ref: '#/components/responses/UnexpectedError'
     post:
       operationId: createOrder
-      summary: Accepter une commande pour traitement asynchrone
+      summary: Créer une commande et traiter son paiement
       description: |
-        Le total est calculé par le service à partir des quantités et prix
-        unitaires. L'API répond immédiatement avec le statut PENDING; le Saga
-        réserve le stock puis traite le paiement via RabbitMQ. Consultez
-        status_url jusqu'à l'état final.
+        order-service orchestre la commande par appels HTTP vers Catalogue,
+        Inventory et Payment. Le total est calculé à partir du prix actuel du
+        catalogue. La réponse est renvoyée après la réservation du stock et le
+        traitement du paiement. Les événements d'intégration sont publiés
+        séparément via Kafka.
       tags: [Orders]
       servers:
         - url: http://localhost:18084
@@ -532,22 +595,19 @@ paths:
             schema:
               $ref: '#/components/schemas/CreateOrderRequest'
             example:
-              customer_id: 7
               items:
                 - product_id: 42
-                  product_name: Café
                   quantity: 2
-                  unit_price_cents: 499
       responses:
-        '202':
-          description: Commande acceptée pour traitement
+        '201':
+          description: Commande traitée
           headers:
             Idempotent-Replay:
               $ref: '#/components/headers/IdempotentReplay'
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OrderAccepted'
+                $ref: '#/components/schemas/OrderDetails'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -936,22 +996,22 @@ components:
 
     CreateOrderRequest:
       type: object
-      required: [customer_id, items]
-      description: Chaque product_id ne peut apparaître qu'une fois dans items.
+      required: [items]
+      description: Les quantités des lignes ayant le même product_id sont cumulées.
       properties:
-        customer_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
         items:
           type: array
           minItems: 1
           items:
             $ref: '#/components/schemas/OrderItemInput'
+        payment_outcome:
+          type: string
+          enum: [accepted, refused]
+          description: Disponible uniquement lorsque la simulation de paiement est activée.
 
     OrderItemInput:
       type: object
-      required: [product_id, quantity, unit_price_cents]
+      required: [product_id, quantity]
       properties:
         product_id:
           type: integer
@@ -986,16 +1046,6 @@ components:
         created_at:
           type: string
           format: date-time
-
-    OrderAccepted:
-      allOf:
-        - $ref: '#/components/schemas/Order'
-        - type: object
-          required: [status_url]
-          properties:
-            status_url:
-              type: string
-              format: uri-reference
 
     OrderStatus:
       type: string
@@ -1223,6 +1273,27 @@ components:
           minItems: 1
           items:
             $ref: '#/components/schemas/StockAllocation'
+
+    OrderReservationActionRequest:
+      type: object
+      required: [order_id]
+      properties:
+        order_id:
+          type: integer
+          minimum: 1
+          maximum: 9223372036854775807
+
+    OrderReservationActionResponse:
+      type: object
+      required: [order_id, status]
+      properties:
+        order_id:
+          type: integer
+          minimum: 1
+          maximum: 9223372036854775807
+        status:
+          type: string
+          enum: [CONFIRMED, RELEASED]
 
     StockAllocation:
       type: object

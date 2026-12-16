@@ -45,6 +45,8 @@ def parquet_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         {
             key: json.dumps(value, default=json_default, ensure_ascii=False)
             if isinstance(value, (dict, list))
+            else str(value)
+            if isinstance(value, uuid.UUID)
             else value
             for key, value in row.items()
         }

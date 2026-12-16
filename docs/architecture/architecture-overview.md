@@ -14,7 +14,7 @@ L'application utilise plusieurs technologies complémentaires :
 | Backend | FastAPI et Spring Boot / Java 21 | APIs Catalogue, Commandes, Stock, Auth et Paiement |
 | Base relationnelle | PostgreSQL | Stockage des données structurées |
 | Base documentaire | MongoDB | Stockage du catalogue de produits |
-| Communication asynchrone | RabbitMQ | Échange d'événements entre les services |
+| Communication asynchrone | Apache Kafka | Échange d'événements d'intégration |
 | Gateway | Traefik | Point d'entrée, routage, ForwardAuth et rate limiting |
 | Conteneurisation | Docker et Docker Compose | Déploiement et lancement des composants |
 | Tests | JUnit, Mockito, Postman et outils complémentaires | Vérification du fonctionnement de l'application |
@@ -53,7 +53,7 @@ Chaque dossier possède une responsabilité spécifique :
 - **`Frontend_Web/`** : contient l'application web React.
 - **`Test/`** : regroupe les tests transversaux et les collections de tests API.
 - **`Storage/`** : contient les scripts de création, de migration et d'initialisation des bases de données.
-- **`infrastructure/`** : contient les configurations des composants techniques partagés, notamment RabbitMQ.
+- **`infrastructure/`** : contient les composants techniques partagés, notamment le Data Lake et la supervision.
 - **`docs/`** : regroupe la documentation technique et fonctionnelle.
 - **`mobile/`** : est destiné à accueillir la future application mobile.
 - **`docker-compose.yml`** : décrit les conteneurs et leurs dépendances.
@@ -204,7 +204,7 @@ Le rôle des principaux dossiers est le suivant :
 | `document/` | Contient les documents utilisés avec MongoDB. |
 | `dto/` | Définit les objets échangés avec les clients ou les autres services. |
 | `security/` | Regroupe les composants de sécurité lorsqu'ils sont nécessaires. |
-| `messaging/` | Regroupe les composants de communication par messages lorsque le service utilise RabbitMQ. |
+| `messaging/` | Regroupe les composants de publication ou de consommation d'événements Kafka. |
 | `exception/` | Centralise la gestion des erreurs. |
 | `resources/` | Contient les fichiers de configuration et les autres ressources applicatives. |
 | `test/` | Contient les tests unitaires et les tests propres au service. |
@@ -429,24 +429,17 @@ Des scénarios particuliers pourront également être générés : paiement refu
 
 Ce dossier regroupe les configurations des composants techniques qui ne correspondent pas directement à un domaine métier.
 
-### 8.1. `rabbitmq/`
+### 8.1. Événements Kafka et orchestration HTTP
 
-Contient les fichiers de configuration de RabbitMQ.
+Docker Compose configure les brokers Kafka et les topics. Le contrat des
+événements est maintenu dans `contracts/events/README.md`. Les services
+publient leurs événements transactionnels via un outbox Kafka; les consommateurs
+doivent tolérer les redéliveries.
 
-Le fichier `definitions.json` pourra décrire les exchanges, les files d'attente et les bindings nécessaires aux communications asynchrones.
-
-RabbitMQ permet aux services d'échanger des événements sans imposer que tous les traitements soient exécutés dans une seule requête HTTP.
-
-Par exemple :
-
-1. Le service de commande enregistre une nouvelle commande.
-2. Un événement `OrderCreated` est publié.
-3. Le service de stock traite l'événement et tente de réserver les quantités nécessaires.
-4. Le service de paiement simule le traitement du paiement.
-5. Le résultat du paiement est communiqué aux services concernés.
-6. La commande est confirmée ou annulée selon le résultat du processus.
-
-Le flux exact devra être défini et implémenté par l'équipe. Les messages doivent être traités de manière idempotente, car un événement peut être reçu plusieurs fois.
+La création d'une commande est orchestrée séparément par `order-service` avec
+des appels HTTP vers Catalogue, Inventory et Payment. Les appels HTTP permettent
+de retourner l'état final au client; Kafka transporte les événements destinés
+aux intégrations et à l'analytique.
 
 ### 8.2. `monitoring/`
 
@@ -470,8 +463,6 @@ docs/
 │   └── mongodb-model.md
 ├── api/
 │   └── openapi/
-├── events/
-│   └── rabbitmq-events.md
 └── user-guide.md
 ```
 
@@ -491,9 +482,10 @@ Regroupe les spécifications OpenAPI des API REST, lorsqu'elles sont générées
 
 Ces spécifications facilitent la compréhension des endpoints et le travail parallèle entre le frontend et le backend.
 
-### 9.4. `events/`
+### 9.4. Contrat des événements
 
-Documente les événements RabbitMQ, leurs producteurs, leurs consommateurs et les données échangées.
+Le contrat Kafka, ses producteurs, ses consommateurs et les données échangées
+sont documentés dans `contracts/events/README.md`.
 
 ### 9.5. `user-guide.md`
 
@@ -572,9 +564,9 @@ Il pourra orchestrer :
 
 - PostgreSQL.
 - MongoDB.
-- RabbitMQ.
+- Kafka.
 - Les cinq microservices.
-- NGINX.
+- Traefik.
 - Le frontend web, si celui-ci est conteneurisé.
 
 Docker Compose facilite la mise en place d'un environnement de développement reproductible pour l'ensemble de l'équipe.
@@ -613,9 +605,9 @@ Les services Java Auth et Paiement publient leurs événements Kafka depuis leur
 outbox transactionnelle. Le worker data-lake consomme séparément l'outbox de
 création des commandes.
 
-L'orchestration de commande actuelle appelle Catalogue, Stock et Paiement en
-HTTP depuis `order-service`. RabbitMQ reste présent dans l'infrastructure,
-mais n'est pas le mécanisme de cette orchestration.
+L'orchestration de commande appelle Catalogue, Stock et Paiement en HTTP depuis
+`order-service`. Kafka sert aux événements d'intégration et d'analytique; il
+n'est pas le mécanisme d'orchestration de cette commande.
 
 ### 12.3. Bases de données
 
@@ -656,15 +648,15 @@ Pour maintenir une architecture claire et fiable, les principes suivants sont re
 Le développement peut être réalisé progressivement :
 
 1. Mettre en place le dépôt Git et les fichiers de configuration.
-2. Configurer Docker Compose, PostgreSQL, MongoDB et RabbitMQ.
+2. Configurer Docker Compose, PostgreSQL, MongoDB et Kafka.
 3. Préparer les scripts de création et de migration des bases.
 4. Développer le `catalog-service`.
 5. Développer l'`auth-service`.
 6. Développer l'`inventory-service` et l'`order-service`.
 7. Développer le `payment-service` avec une simulation de paiement.
-8. Configurer NGINX pour centraliser l'accès aux API.
+8. Configurer Traefik pour centraliser l'accès aux API.
 9. Développer le frontend web.
-10. Mettre en place les événements RabbitMQ et les tests d'intégration.
+10. Mettre en place les événements Kafka et les tests d'intégration.
 11. Ajouter et tester la fonctionnalité bonus.
 
 ---
@@ -693,7 +685,7 @@ L'architecture de ReMarket sépare l'interface utilisateur, les services métier
 
 Les cinq microservices couvrent les principales fonctionnalités de la marketplace : authentification, catalogue, commandes, paiements et gestion des stocks.
 
-PostgreSQL assure le stockage des données relationnelles, MongoDB permet de représenter les produits aux caractéristiques variables, RabbitMQ gère les échanges asynchrones et NGINX centralise le routage HTTP.
+PostgreSQL assure le stockage des données relationnelles, MongoDB permet de représenter les produits aux caractéristiques variables, Kafka transporte les événements asynchrones et Traefik centralise le routage HTTP.
 
 Enfin, Docker Compose facilite le lancement de l'ensemble, tandis que les dossiers `Test/` et `docs/` permettent de valider et de documenter le fonctionnement du projet.
 

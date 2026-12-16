@@ -1,4 +1,5 @@
 import unittest
+import uuid
 
 from transformations import consumption_rows, curate_rows, parquet_rows, safe_dataset_path
 
@@ -29,6 +30,11 @@ class PipelineTransformTests(unittest.TestCase):
         rows = parquet_rows([{"payload": {"items": [1, 2]}}])
 
         self.assertEqual(rows[0]["payload"], '{"items": [1, 2]}')
+
+    def test_parquet_rows_serializes_uuid_values(self):
+        value = uuid.uuid4()
+
+        self.assertEqual(parquet_rows([{"event_id": value}]), [{"event_id": str(value)}])
 
     def test_dataset_paths_are_s3_key_safe(self):
         self.assertEqual(safe_dataset_path("orders.order_items"), "orders/order_items")

@@ -9,11 +9,10 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Path, Query
 from pydantic import BaseModel, Field, model_validator
 
-from common.messaging import EventRuntime, KafkaOutboxRuntime
+from common.messaging import KafkaOutboxRuntime
 from common.observability import configure_observability
 
 DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://remarket:remarket@localhost:5432/remarket")
-RABBITMQ_URL = os.getenv("RABBITMQ_URL", "amqp://remarket:change_me@localhost:5672/%2F")
 KAFKA_BOOTSTRAP_SERVERS = os.getenv(
     "KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"
 )
@@ -61,6 +60,10 @@ class ReservationRequest(BaseModel):
     warehouse_id: int | None = Field(default=None, gt=0, le=2_147_483_647)
 
 
+class ReservationActionRequest(BaseModel):
+    order_id: int = Field(gt=0, le=9_223_372_036_854_775_807)
+
+
 def _stock_dict(row: tuple[Any, ...]) -> dict[str, Any]:
     product_id, warehouse_id, quantity, reserved, threshold, updated_at = row
     return {
@@ -72,16 +75,6 @@ def _stock_dict(row: tuple[Any, ...]) -> dict[str, Any]:
         "reorder_threshold": threshold,
         "updated_at": updated_at,
     }
-
-
-def _insert_outbox(conn: psycopg.Connection, event_type: str, order_id: int, payload: dict[str, Any]) -> None:
-    conn.execute(
-        """
-        INSERT INTO inventory.outbox(aggregate_type,aggregate_id,event_type,payload)
-        VALUES ('order',%s,%s,%s::jsonb)
-        """,
-        (str(order_id), event_type, json.dumps(payload)),
-    )
 
 
 def _insert_stock_kafka_event(
@@ -130,7 +123,8 @@ def _reserve_for_order(
         (order_id,),
     ).fetchall()
     if existing:
-        if any(row[3] != "RESERVED" for row in existing):
+        existing_statuses = {row[3] for row in existing}
+        if existing_statuses not in ({"RESERVED"}, {"CONFIRMED"}):
             raise HTTPException(409, "Reservation for this order is no longer active")
         reserved_by_product: dict[int, int] = {}
         for product_id, _, quantity, _ in existing:
@@ -270,55 +264,6 @@ def _release_order_reservations(conn: psycopg.Connection, order_id: int, confirm
         )
 
 
-def _handle_inventory_event(event: dict[str, Any]) -> None:
-    event_type = event["event_type"]
-    payload = event["payload"]
-    order_id = int(payload["order_id"])
-
-    with psycopg.connect(DATABASE_URL) as conn:
-        inserted = conn.execute(
-            """
-            INSERT INTO inventory.inbox(message_id) VALUES (%s)
-            ON CONFLICT DO NOTHING
-            RETURNING message_id
-            """,
-            (event["event_id"],),
-        ).fetchone()
-        if not inserted:
-            return
-
-        if event_type == "order.created":
-            allocations = _reserve_for_order(conn, order_id, payload["items"])
-            if allocations is None:
-                _insert_outbox(
-                    conn,
-                    "inventory.reservation_failed",
-                    order_id,
-                    {"order_id": order_id, "reason": "INSUFFICIENT_STOCK"},
-                )
-            else:
-                _insert_outbox(
-                    conn,
-                    "inventory.reserved",
-                    order_id,
-                    {"order_id": order_id, "allocations": allocations},
-                )
-        elif event_type == "order.cancelled":
-            _release_order_reservations(conn, order_id, confirm=False)
-        elif event_type == "payment.succeeded":
-            _release_order_reservations(conn, order_id, confirm=True)
-        elif event_type == "payment.failed":
-            _release_order_reservations(conn, order_id, confirm=False)
-
-
-event_runtime = EventRuntime(
-    database_url=DATABASE_URL,
-    rabbitmq_url=RABBITMQ_URL,
-    outbox_table="inventory.outbox",
-    queue_name="inventory.saga",
-    routing_keys=("order.created", "order.cancelled", "payment.succeeded", "payment.failed"),
-    handler=_handle_inventory_event,
-)
 kafka_runtime = KafkaOutboxRuntime(
     database_url=DATABASE_URL,
     bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
@@ -329,13 +274,11 @@ kafka_runtime = KafkaOutboxRuntime(
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    event_runtime.start()
     kafka_runtime.start()
     try:
         yield
     finally:
         kafka_runtime.stop()
-        event_runtime.stop()
 
 
 app = FastAPI(title="ReMarket Inventory", lifespan=lifespan)
@@ -630,11 +573,21 @@ def reserve(body: ReservationRequest):
         allocations = _reserve_for_order(conn, body.order_id, requested, body.warehouse_id)
         if allocations is None:
             raise HTTPException(409, "Insufficient stock")
-        _insert_outbox(
-            conn,
-            "inventory.reserved",
-            body.order_id,
-            {"order_id": body.order_id, "allocations": allocations},
-        )
         conn.commit()
     return {"order_id": body.order_id, "allocations": allocations}
+
+
+@app.post("/api/inventory/confirm")
+def confirm_order_reservations(body: ReservationActionRequest):
+    with psycopg.connect(DATABASE_URL) as conn:
+        _release_order_reservations(conn, body.order_id, confirm=True)
+        conn.commit()
+    return {"order_id": body.order_id, "status": "CONFIRMED"}
+
+
+@app.post("/api/inventory/release")
+def release_order_reservations(body: ReservationActionRequest):
+    with psycopg.connect(DATABASE_URL) as conn:
+        _release_order_reservations(conn, body.order_id, confirm=False)
+        conn.commit()
+    return {"order_id": body.order_id, "status": "RELEASED"}

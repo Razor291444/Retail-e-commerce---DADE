@@ -143,30 +143,12 @@ CREATE TABLE IF NOT EXISTS orders.idempotency_keys (
     created_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Outbox transactionnelle : l'événement est publié sur RabbitMQ après commit.
-CREATE TABLE IF NOT EXISTS orders.outbox (
-    id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    aggregate_type  TEXT        NOT NULL,
-    aggregate_id    TEXT        NOT NULL,
-    event_type      TEXT        NOT NULL,
-    payload         JSONB       NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    published_at    TIMESTAMPTZ
-);
-
-CREATE TABLE IF NOT EXISTS orders.inbox (
-    message_id      UUID PRIMARY KEY,
-    processed_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
 -- Index (créés sur le parent, propagés aux partitions)
 CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders.orders (customer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_status_created   ON orders.orders (status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_payment_reference ON orders.orders (payment_reference);
 CREATE INDEX IF NOT EXISTS idx_order_items_product_id  ON orders.order_items (product_id);
 CREATE INDEX IF NOT EXISTS idx_order_items_order       ON orders.order_items (order_id, order_created_at);
-CREATE INDEX IF NOT EXISTS idx_orders_outbox_pending   ON orders.outbox (created_at) WHERE published_at IS NULL;
-
 -- Transactional feed consumed by the analytics lake. Written atomically with order creation.
 CREATE TABLE IF NOT EXISTS orders.lake_outbox (
     event_key   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -205,24 +187,8 @@ CREATE TABLE IF NOT EXISTS payments.payments (
     -- order_id : lien logique vers orders.orders (aucune FK inter-schémas).
 );
 
-CREATE TABLE IF NOT EXISTS payments.outbox (
-    id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    aggregate_type  TEXT        NOT NULL,
-    aggregate_id    TEXT        NOT NULL,
-    event_type      TEXT        NOT NULL,
-    payload         JSONB       NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    published_at    TIMESTAMPTZ
-);
-
-CREATE TABLE IF NOT EXISTS payments.inbox (
-    message_id      UUID PRIMARY KEY,
-    processed_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
 CREATE INDEX IF NOT EXISTS idx_payments_order_id       ON payments.payments (order_id);
 CREATE INDEX IF NOT EXISTS idx_payments_status_created ON payments.payments (status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_payments_outbox_pending ON payments.outbox (created_at) WHERE published_at IS NULL;
 
 COMMENT ON COLUMN payments.payments.order_id IS 'Lien logique vers orders.orders.id (non contraint)';
 
@@ -283,21 +249,6 @@ ALTER TABLE inventory.reservations
 CREATE UNIQUE INDEX IF NOT EXISTS uq_reservations_order_product_warehouse
     ON inventory.reservations (order_id, product_id, warehouse_id);
 
-CREATE TABLE IF NOT EXISTS inventory.outbox (
-    id              UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
-    aggregate_type  TEXT        NOT NULL,
-    aggregate_id    TEXT        NOT NULL,
-    event_type      TEXT        NOT NULL,
-    payload         JSONB       NOT NULL,
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    published_at    TIMESTAMPTZ
-);
-
-CREATE TABLE IF NOT EXISTS inventory.inbox (
-    message_id      UUID PRIMARY KEY,
-    processed_at    TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
 CREATE INDEX IF NOT EXISTS idx_stock_warehouse_id      ON inventory.stock (warehouse_id);
 -- Produits bientôt en rupture (onglet « Vue d'ensemble »)
 CREATE INDEX IF NOT EXISTS idx_stock_low
@@ -305,8 +256,6 @@ CREATE INDEX IF NOT EXISTS idx_stock_low
     WHERE quantity - reserved_quantity <= reorder_threshold;
 CREATE INDEX IF NOT EXISTS idx_reservations_order      ON inventory.reservations (order_id);
 CREATE INDEX IF NOT EXISTS idx_reservations_expiry     ON inventory.reservations (expires_at) WHERE status = 'RESERVED';
-CREATE INDEX IF NOT EXISTS idx_inventory_outbox_pending ON inventory.outbox (created_at) WHERE published_at IS NULL;
-
 -- Taux de remplissage par entrepôt (onglet « Logistique »), alerte au-dessus de 90 %.
 CREATE OR REPLACE VIEW inventory.v_warehouse_fill AS
 SELECT

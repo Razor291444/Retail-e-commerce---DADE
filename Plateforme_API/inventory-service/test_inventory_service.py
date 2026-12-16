@@ -14,7 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 app = importlib.import_module("app")
 ReservationRequest = app.ReservationRequest
+ReservationActionRequest = app.ReservationActionRequest
 reserve = app.reserve
+confirm_order_reservations = app.confirm_order_reservations
+release_order_reservations = app.release_order_reservations
 upsert_stock = app._upsert_stock
 list_stock = app.list_stock
 list_product_availability = app.list_product_availability
@@ -32,7 +35,7 @@ class FakeResult:
 
 
 class FakeConnection:
-    def __init__(self, stock_rows):
+    def __init__(self, stock_rows, reservation_rows=None):
         self.queries = []
         self.stock_rows = [
             {
@@ -43,6 +46,18 @@ class FakeConnection:
                 "reorder_threshold": 2,
             }
             for warehouse_id, quantity, reserved in stock_rows
+        ]
+        self.reservations = [
+            {
+                "order_id": order_id,
+                "product_id": product_id,
+                "warehouse_id": warehouse_id,
+                "quantity": quantity,
+                "status": status,
+            }
+            for order_id, product_id, warehouse_id, quantity, status in (
+                reservation_rows or []
+            )
         ]
         self.committed = False
         self.stock_insert_conflict = False
@@ -119,7 +134,25 @@ class FakeConnection:
             return FakeResult([] if self.stock_insert_conflict else [(7, 1, 5, 0, 10, None)])
 
         if query.lstrip().startswith("SELECT product_id,warehouse_id,quantity,status"):
-            return FakeResult([])
+            order_id = params[0]
+            return FakeResult([
+                (
+                    row["product_id"],
+                    row["warehouse_id"],
+                    row["quantity"],
+                    row["status"],
+                )
+                for row in self.reservations
+                if row["order_id"] == order_id
+            ])
+
+        if query.lstrip().startswith("SELECT product_id,warehouse_id,quantity"):
+            order_id = params[0]
+            return FakeResult([
+                (row["product_id"], row["warehouse_id"], row["quantity"])
+                for row in self.reservations
+                if row["order_id"] == order_id and row["status"] == "RESERVED"
+            ])
 
         if query.lstrip().startswith("SELECT warehouse_id,quantity,reserved_quantity"):
             product_id = params[0]
@@ -133,18 +166,35 @@ class FakeConnection:
             return FakeResult(rows)
 
         if query.lstrip().startswith("UPDATE inventory.stock"):
-            allocated, product_id, warehouse_id = params
+            if "SET quantity=quantity-%s" in query:
+                quantity, reserved, product_id, warehouse_id = params
+            elif "SET reserved_quantity=reserved_quantity-%s" in query:
+                quantity, product_id, warehouse_id = params
+                reserved = quantity
+            else:
+                quantity, product_id, warehouse_id = params
+                reserved = -quantity
             self.assert_product(product_id)
             for row in self.stock_rows:
                 if row["warehouse_id"] == warehouse_id:
-                    row["reserved_quantity"] += allocated
+                    row["quantity"] -= quantity if "SET quantity=quantity-%s" in query else 0
+                    row["reserved_quantity"] -= reserved
                     return FakeResult([])
             raise AssertionError(f"Unknown warehouse {warehouse_id}")
 
-        if query.lstrip().startswith("INSERT INTO inventory.reservations"):
+        if query.lstrip().startswith("UPDATE inventory.reservations SET status=%s"):
+            status, order_id, product_id, warehouse_id = params
+            for row in self.reservations:
+                if (
+                    row["order_id"] == order_id
+                    and row["product_id"] == product_id
+                    and row["warehouse_id"] == warehouse_id
+                    and row["status"] == "RESERVED"
+                ):
+                    row["status"] = status
             return FakeResult([])
 
-        if query.lstrip().startswith("INSERT INTO inventory.outbox"):
+        if query.lstrip().startswith("INSERT INTO inventory.reservations"):
             return FakeResult([])
 
         raise AssertionError(f"Unexpected SQL: {query}")
@@ -199,6 +249,10 @@ class InventoryReservationTests(unittest.TestCase):
             ],
         )
         self.assertEqual([row["reserved_quantity"] for row in connection.stock_rows], [5, 9])
+        self.assertEqual(
+            sum("INSERT INTO inventory.kafka_outbox" in query for query, _ in connection.queries),
+            2,
+        )
         self.assertTrue(connection.committed)
 
     def test_insufficient_available_stock_does_not_update_any_warehouse(self):
@@ -223,6 +277,64 @@ class InventoryReservationTests(unittest.TestCase):
             [{"product_id": 7, "warehouse_id": 2, "quantity": 2}],
         )
         self.assertEqual([row["reserved_quantity"] for row in connection.stock_rows], [3, 9])
+
+    def test_confirm_consumes_reserved_stock_and_is_idempotent(self):
+        connection = FakeConnection(
+            [(1, 5, 3)],
+            [(15, 7, 1, 3, "RESERVED")],
+        )
+
+        with patch("app.psycopg.connect", return_value=connection):
+            result = confirm_order_reservations(ReservationActionRequest(order_id=15))
+            confirm_order_reservations(ReservationActionRequest(order_id=15))
+
+        self.assertEqual(result, {"order_id": 15, "status": "CONFIRMED"})
+        self.assertEqual(
+            (connection.stock_rows[0]["quantity"], connection.stock_rows[0]["reserved_quantity"]),
+            (2, 0),
+        )
+        self.assertEqual(connection.reservations[0]["status"], "CONFIRMED")
+        self.assertEqual(
+            sum("INSERT INTO inventory.kafka_outbox" in query for query, _ in connection.queries),
+            1,
+        )
+        self.assertTrue(connection.committed)
+
+    def test_release_unlocks_reserved_stock_without_consuming_it(self):
+        connection = FakeConnection(
+            [(1, 5, 3)],
+            [(15, 7, 1, 3, "RESERVED")],
+        )
+
+        with patch("app.psycopg.connect", return_value=connection):
+            result = release_order_reservations(ReservationActionRequest(order_id=15))
+
+        self.assertEqual(result, {"order_id": 15, "status": "RELEASED"})
+        self.assertEqual(
+            (connection.stock_rows[0]["quantity"], connection.stock_rows[0]["reserved_quantity"]),
+            (5, 0),
+        )
+        self.assertEqual(connection.reservations[0]["status"], "RELEASED")
+        self.assertTrue(connection.committed)
+
+    def test_reserving_a_confirmed_order_replay_does_not_consume_stock_again(self):
+        connection = FakeConnection(
+            [(1, 2, 0)],
+            [(15, 7, 1, 3, "CONFIRMED")],
+        )
+
+        with patch("app.psycopg.connect", return_value=connection):
+            result = reserve(ReservationRequest(order_id=15, product_id=7, quantity=3))
+
+        self.assertEqual(
+            result["allocations"],
+            [{"product_id": 7, "warehouse_id": 1, "quantity": 3}],
+        )
+        self.assertEqual(
+            (connection.stock_rows[0]["quantity"], connection.stock_rows[0]["reserved_quantity"]),
+            (2, 0),
+        )
+        self.assertFalse(any("UPDATE inventory.stock" in query for query, _ in connection.queries))
 
     def test_create_returns_conflict_if_insert_loses_a_concurrent_race(self):
         connection = FakeConnection([])

@@ -30,6 +30,7 @@ class FakeResult:
 class FakeConnection:
     def __init__(self):
         self.payments = []
+        self.kafka_events = []
 
     def __enter__(self):
         return self
@@ -64,7 +65,8 @@ class FakeConnection:
                 self.payments.append(payment)
             return FakeResult(payment[:5])
 
-        if query.lstrip().startswith("INSERT INTO payments.outbox"):
+        if query.lstrip().startswith("INSERT INTO payments.kafka_outbox"):
+            self.kafka_events.append(params)
             return FakeResult()
 
         raise AssertionError(f"Unexpected SQL: {query}")
@@ -86,6 +88,8 @@ class PaymentRequestTests(unittest.TestCase):
 
         self.assertEqual(first, replay)
         self.assertEqual(len(connection.payments), 1)
+        self.assertEqual(len(connection.kafka_events), 1)
+        self.assertEqual(connection.kafka_events[0][1], "payment_succeeded")
         self.assertEqual(first_response.status_code, 201)
         self.assertEqual(replay_response.status_code, 200)
 

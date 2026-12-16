@@ -30,7 +30,6 @@ class FakeConnection:
     def __init__(self):
         self.idempotency = {}
         self.orders = {}
-        self.outbox_events = []
 
     def __enter__(self):
         return self
@@ -67,10 +66,6 @@ class FakeConnection:
             return FakeResult(row)
 
         if query.startswith("INSERT INTO orders.order_items"):
-            return FakeResult()
-
-        if query.startswith("INSERT INTO orders.outbox"):
-            self.outbox_events.append(params[1])
             return FakeResult()
 
         if query.startswith("INSERT INTO orders.kafka_outbox"):
@@ -116,8 +111,6 @@ class OrderCreationTests(unittest.TestCase):
         self.assertEqual(first["id"], replay["id"])
         self.assertEqual(first["total_cents"], 998)
         self.assertEqual(len(self.connection.orders), 1)
-        self.assertEqual(len(self.connection.outbox_events), 1)
-        self.assertEqual(self.connection.outbox_events[0], "order.created")
         self.assertEqual(replay_response.headers["Idempotent-Replay"], "true")
 
     def test_reusing_key_with_different_payload_returns_conflict(self):

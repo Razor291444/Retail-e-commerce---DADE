@@ -13,7 +13,7 @@ Marketplace alimentaire basée sur Open Food Facts.
 ## Démarrage
 
 ```powershell
-docker compose up --build
+docker compose up --remove-orphans --build
 ```
 
 Applications :
@@ -103,7 +103,7 @@ secrets résolus.
 Pour construire les images et démarrer tous les composants :
 
 ```powershell
-docker compose up --build -d
+docker compose up --remove-orphans --build -d
 ```
 
 Le premier build télécharge les images et dépendances, notamment le connecteur
@@ -114,7 +114,7 @@ l'état des services :
 docker compose ps -a
 ```
 
-Attendez que PostgreSQL, Kafka, RabbitMQ, Java Auth/Paiement et `data-lake`
+Attendez que PostgreSQL, Kafka, Java Auth/Paiement et `data-lake`
 soient `healthy` lorsqu'un healthcheck est défini. Les tâches ponctuelles
 `postgres-schema`, `java-postgres-init` et `kafka-init` peuvent être affichées
 `Exited (0)` : c'est leur état normal après application des schémas ou création
@@ -146,14 +146,14 @@ puis dans ceux de ses dépendances.
 | API d'alertes | `http://localhost/api/alerts` | Alertes actives avec type, source, horodatage et détails. |
 | Inventory Swagger | [http://localhost:18083/docs](http://localhost:18083/docs) | Contrat interactif du service Inventory. |
 | Orders Swagger | [http://localhost:18084/docs](http://localhost:18084/docs) | Contrat interactif du service Orders. |
-| Payments Swagger | [http://localhost:18085/docs](http://localhost:18085/docs) | Contrat interactif du service Payments. |
+| Payments FastAPI historique | [http://localhost:18085/docs](http://localhost:18085/docs) | API historique, non utilisée par l'orchestration des commandes. |
 | Console RustFS | [http://localhost:19001](http://localhost:19001) | Console RustFS ; port modifiable avec `RUSTFS_CONSOLE_PORT`. |
 | API S3 RustFS | `http://localhost:19000` | Endpoint S3 pour les clients exécutés sur l'hôte. |
 | Kafka UI | [http://localhost:18090](http://localhost:18090) | Cluster `market`, brokers et topics visibles. |
-| RabbitMQ Management | [http://localhost:15672](http://localhost:15672) | Connexion avec les identifiants RabbitMQ de `.env`. |
 
 Les services Java Auth/Paiement sont routés par Traefik sous `/v1/auth` et
 `/v1/payments`; ils ne publient pas directement leurs ports hôtes.
+`order-service` utilise le service Java Paiement sous `/v1/payments`.
 
 Pour permettre aux commandes d'interroger le Catalogue et le Paiement,
 `order-service` utilise le compte de service créé par Auth. Configurez
@@ -211,21 +211,20 @@ docker compose exec -T kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server k
 Les topics attendus incluent `orders-events`, `inventory-events`,
 `payments-events`, `catalog-events`, `auth-events` et `clickstream-events`.
 
-## 6. Démontrer une commande et le Saga RabbitMQ
+## 6. Démontrer une commande et son orchestration HTTP
 
-Le scénario ci-dessous crée un client, un entrepôt et un emplacement de stock,
-puis passe une commande. Les montants sont en centimes. Réutilisez un email et
-un nom d'entrepôt uniques si vous refaites la démonstration.
+Le scénario ci-dessous crée un entrepôt et un emplacement de stock, puis passe
+une commande. L'orchestration appelle Catalogue, Inventory et Payment en HTTP.
+Les événements de stock et de paiement sont publiés séparément sur Kafka.
 
 ### 6.1 Créer les données de démonstration
 
 ```powershell
-docker compose exec -T postgres psql -U remarket -d remarket -c "INSERT INTO orders.customers(name,email) VALUES ('Demo README','demo-readme@example.test') ON CONFLICT (email) DO UPDATE SET name=EXCLUDED.name RETURNING id;"
 docker compose exec -T postgres psql -U remarket -d remarket -c "INSERT INTO inventory.warehouse(name,city,capacity_units) VALUES ('Demo README warehouse','Demo',1000) ON CONFLICT (name) DO UPDATE SET city=EXCLUDED.city,capacity_units=EXCLUDED.capacity_units RETURNING id;"
 ```
 
-Notez les deux identifiants retournés. Créez ensuite un stock de 10 unités pour
-le produit de démonstration `42` via Swagger Inventory (`POST /api/inventory`)
+Notez l'identifiant de l'entrepôt. Assurez-vous que le produit `42` existe dans
+Catalogue, puis créez son stock via Swagger Inventory (`POST /api/inventory`)
 ou par SQL en renseignant `$warehouseId` :
 
 ```powershell
@@ -239,45 +238,45 @@ positive doit être affichée.
 
 ### 6.2 Créer et suivre une commande
 
-Renseignez `$customerId` avec l'identifiant du client créé, puis exécutez :
+Renseignez `$accessToken` avec un jeton Bearer d'un utilisateur connecté ayant
+le rôle `customer`, puis exécutez :
 
 ```powershell
-$customerId = 1 # Remplacer par l'identifiant retourné par la commande SQL.
+$accessToken = "<access-token>"
 $body = @{
-    customer_id = $customerId
     items = @(@{
         product_id = 42
-        product_name = "Produit de demonstration"
         quantity = 2
-        unit_price_cents = 499
     })
 } | ConvertTo-Json -Depth 5
 
 $order = Invoke-RestMethod `
     -Method Post `
     -Uri http://localhost:18084/api/orders `
-    -Headers @{ "Idempotency-Key" = "demo-readme-001" } `
+    -Headers @{
+        Authorization = "Bearer $accessToken"
+        "Idempotency-Key" = "5d8870d8-cd8a-4a2d-b441-3d91b3a89610"
+    } `
     -ContentType "application/json" `
     -Body $body
 
 $order | ConvertTo-Json -Depth 5
 ```
 
-Résultat attendu : HTTP `202 Accepted`, une commande en état `PENDING` et un
-identifiant / `status_url`. L'identifiant exact dépend de la base locale.
-Vérifiez le statut avec Swagger Orders (`GET /api/orders/{order_id}`) jusqu'à
-un état terminal :
+Résultat attendu : HTTP `201 Created` avec l'état final de la commande. Le
+service réserve le stock, traite le paiement, puis confirme ou libère la
+réservation avant de répondre :
 
-- `PAID` si le stock est réservé et le simulateur de paiement réussit ;
-- `CANCELLED` si le stock disponible est insuffisant ;
-- `PAYMENT_FAILED` si le traitement de paiement échoue.
+- `PAID` si le stock est disponible et le paiement réussit ;
+- `CANCELLED` si le stock disponible est insuffisant (réponse HTTP `409`) ;
+- `PAYMENT_FAILED` si le paiement est refusé (réponse HTTP `422`).
 
 Le paiement local est un simulateur ; aucun moyen de paiement réel n'est
 débité. Consultez `GET /api/payments/{order_id}` dans Swagger Payments. Les
-logs `order-service`, `inventory-service`, `payment-service` et `rabbitmq`
-permettent de suivre le saga. Une requête répétée avec la même clé et le même
-payload rejoue le résultat ; la même clé avec un payload différent doit
-retourner `409 Conflict`.
+logs `order-service`, `inventory-service`, `java-payment-service` et Kafka
+permettent de suivre le flux. En cas de résultat incertain d'une dépendance,
+réessayez avec la même clé d'idempotence. Une clé réutilisée avec un payload
+différent renvoie `409 Conflict`.
 
 Pour tester le contrat GraphQL du catalogue, envoyez une requête de lecture :
 
@@ -758,10 +757,10 @@ Les volumes nommés PostgreSQL, MongoDB, Kafka et Spark ainsi que
 |---|---|
 | `docker compose` ne répond pas | Démarrer Docker Desktop, attendre le moteur Linux, puis vérifier `docker version`. |
 | Variable manquante / erreur d'interpolation | Vérifier le fichier `.env` à la racine et les variables demandées dans `.env.example`. `docker compose config --quiet` doit réussir. |
-| Port déjà utilisé (`5432`, `27017`, `5672`, `8081`-`8090`, `3001`, `3200`, `4317`-`4318`, `9090`-`9101`, `19000`-`19001`) | Identifier et arrêter uniquement l'application qui utilise le port, ou modifier le mapping concerné dans Compose via `RUSTFS_S3_PORT` et `RUSTFS_CONSOLE_PORT`. |
+| Port déjà utilisé (`5432`, `27017`, `8081`-`8090`, `3001`, `3200`, `4317`-`4318`, `9090`-`9101`, `19000`-`19001`, `29092`-`29094`) | Identifier et arrêter uniquement l'application qui utilise le port, ou modifier le mapping concerné dans Compose via `RUSTFS_S3_PORT` et `RUSTFS_CONSOLE_PORT`. |
 | Un service est `unhealthy` ou redémarre | `docker compose ps -a`, puis `docker compose logs --tail=200 <service>` et logs de ses dépendances. Vérifier que les tâches `*-init` ont fini en code 0. |
 | API renvoie `502 Bad Gateway` | Vérifier que le service cible est `running`, ses logs et ses labels/routeurs dans le dashboard Traefik. Tester également l'URL directe si un port hôte est publié. |
-| `orders` ne passe pas à `PAID` | Vérifier stock disponible, RabbitMQ, puis logs de `order-service`, `inventory-service` et `payment-service`. Une commande sans stock peut finir `CANCELLED`. |
+| `orders` ne passe pas à `PAID` | Vérifier le stock et les appels HTTP vers Catalogue, Inventory et Payment, puis consulter les logs de `order-service`, `inventory-service` et `java-payment-service`. Une commande sans stock peut finir `CANCELLED`. |
 | Catalogue GraphQL vide | Vérifier MongoDB, la collection `catalog` et `totalCount`. Une base neuve ne contient pas forcément de produit. |
 | `data-lake` échoue au démarrage | Vérifier `postgres-schema`, MongoDB, RustFS, identifiants S3, ports et logs du worker. |
 | Pas de lignes d'analytics | Vérifier `spark-streaming`, l'existence du topic, envoyer des événements via `event-generator`, puis laisser passer un micro-batch. |

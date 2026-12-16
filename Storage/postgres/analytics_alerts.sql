@@ -75,6 +75,18 @@ CREATE TABLE IF NOT EXISTS orders.kafka_outbox (
 CREATE INDEX IF NOT EXISTS idx_orders_kafka_outbox_pending
     ON orders.kafka_outbox (occurred_at, event_id) WHERE published_at IS NULL;
 
+CREATE TABLE IF NOT EXISTS payments.kafka_outbox (
+    event_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    topic        TEXT NOT NULL,
+    message_key  TEXT NOT NULL,
+    event_type   TEXT NOT NULL,
+    payload      JSONB NOT NULL,
+    occurred_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    published_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_payments_kafka_outbox_pending
+    ON payments.kafka_outbox (occurred_at, event_id) WHERE published_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS inventory.kafka_outbox (
     event_id     UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     topic        TEXT NOT NULL,
