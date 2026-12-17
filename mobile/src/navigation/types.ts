@@ -1,3 +1,5 @@
+import type { NavigatorScreenParams } from '@react-navigation/native';
+
 export type MainTabsParamList = {
   Catalog: { barcode?: string } | undefined;
   Scan: undefined;
@@ -5,7 +7,7 @@ export type MainTabsParamList = {
   Orders: undefined;
 };
 export type RootStackParamList = {
-  MainTabs: undefined;
+  MainTabs: NavigatorScreenParams<MainTabsParamList> | undefined;
   Login: undefined;
   ProductDetail: { productId: number };
   Checkout: undefined;

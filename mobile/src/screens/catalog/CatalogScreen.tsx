@@ -1,8 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -11,6 +10,7 @@ import {
   View,
 } from 'react-native';
 import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import { CATEGORIES, categoryIcon, categoryLabel } from '../../utils/categories';
 import type { CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import type { MainTabsParamList, RootStackParamList } from '../../navigation/types';
@@ -25,13 +25,14 @@ interface CatalogProduct {
   name: string;
   brand?: string | null;
   category?: string | null;
-  imageUrl?: string | null;
   priceCents: number;
   status: 'ACTIVE' | 'INACTIVE';
   stockQuantity?: number;
 }
 
 type CatalogItem = CatalogProduct;
+
+const CATEGORY_FILTERS = ['Tout', ...Object.keys(CATEGORIES)];
 
 export const MOBILE_CATALOG_QUERY = `
   query MobileCatalog($filter: ProductFilter, $limit: Int!, $offset: Int!) {
@@ -42,7 +43,6 @@ export const MOBILE_CATALOG_QUERY = `
         name
         brand
         category
-        imageUrl
         priceCents
         status
       }
@@ -60,7 +60,6 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
 }) => {
   const cart = useCart();
   const [items, setItems] = useState<CatalogItem[]>([]);
-  const [categoryOptions, setCategoryOptions] = useState<string[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
@@ -119,17 +118,6 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
       setItems(products);
       setTotalCount(data.products.totalCount);
       setOffset(products.length);
-      if (category === 'Tout') {
-        setCategoryOptions(
-          Array.from(
-            new Set(
-              data.products.items
-                .map((item) => item.category?.trim())
-                .filter((value): value is string => Boolean(value)),
-            ),
-          ).sort((a, b) => a.localeCompare(b, 'fr')),
-        );
-      }
     } catch (err: any) {
       if (activeRequestId !== requestId.current) return;
       setErrorMsg(
@@ -198,7 +186,6 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
     loadCatalog();
   }, [loadCatalog]);
 
-  const categories = useMemo(() => ['Tout', ...categoryOptions], [categoryOptions]);
   const visibleItems = items;
 
   return (
@@ -244,7 +231,7 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
         </View>
         <FlatList
           horizontal
-          data={categories}
+          data={CATEGORY_FILTERS}
           keyExtractor={(item) => item}
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.categoryList}
@@ -263,7 +250,7 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
                     active && styles.categoryTextActive,
                   ]}
                 >
-                  {item}
+                  {item === 'Tout' ? item : categoryLabel(item)}
                 </Text>
               </Pressable>
             );
@@ -376,24 +363,12 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
                 accessibilityRole="button"
                 accessibilityLabel={`Voir la fiche de ${item.name}`}
               >
-                {item.imageUrl ? (
-                  <Image
-                    source={{ uri: item.imageUrl }}
-                    style={styles.productImage}
-                    resizeMode="cover"
-                    accessibilityLabel={item.name}
-                  />
-                ) : (
-                  <View style={styles.productImageFallback}>
-                    <Text style={styles.fallbackGlyph}>✳</Text>
-                    <Text style={styles.fallbackLabel}>
-                      {item.category || 'Marché'}
-                    </Text>
-                  </View>
-                )}
+                <View style={styles.productImageFallback}>
+                  <Text style={styles.fallbackGlyph}>{categoryIcon(item.category)}</Text>
+                </View>
                 <View style={styles.productInfo}>
                   <Text style={styles.categoryLabel}>
-                    {item.category || 'Sélection du marché'}
+                    {categoryLabel(item.category)}
                   </Text>
                   <Text numberOfLines={2} style={styles.productName}>
                     {item.name}
@@ -582,12 +557,6 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   productMain: { flexDirection: 'row', gap: 12, minHeight: 104 },
-  productImage: {
-    width: 96,
-    height: 104,
-    borderRadius: 12,
-    backgroundColor: '#F2F4F7',
-  },
   productImageFallback: {
     width: 96,
     height: 104,
@@ -596,13 +565,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#F1F5F9',
   },
-  fallbackGlyph: { color: '#7292C7', fontSize: 27 },
-  fallbackLabel: {
-    color: '#667085',
-    fontSize: 9,
-    fontWeight: '600',
-    marginTop: 4,
-  },
+  fallbackGlyph: { fontSize: 44 },
   productInfo: { flex: 1, justifyContent: 'center' },
   categoryLabel: {
     color: '#2563EB',

@@ -1,10 +1,18 @@
-import { Platform } from "react-native";
+import { NativeModules, Platform } from "react-native";
+
+/** Ordinateur qui sert l'application : c'est aussi lui qui fait tourner Market. */
+function developmentHost(): string | undefined {
+  if (Platform.OS === "web") return globalThis.location?.hostname;
+  const script: string | undefined = NativeModules.SourceCode?.scriptURL;
+  return script?.match(/^https?:\/\/([^/:]+)/)?.[1];
+}
 
 export function resolveGatewayUrl(): string {
   const override = process.env.EXPO_PUBLIC_API_GATEWAY_URL;
   if (override) return override;
-  if (Platform.OS === "android") return "http://10.0.2.2";
-  return "http://localhost";
+  const host = developmentHost();
+  if (host && host !== "localhost" && host !== "127.0.0.1") return `http://${host}`;
+  return Platform.OS === "android" ? "http://10.0.2.2" : "http://localhost";
 }
 
 export const environment = {

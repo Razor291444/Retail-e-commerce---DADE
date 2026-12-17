@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import {
-  Image,
   SafeAreaView,
   ScrollView,
   StyleSheet,
@@ -17,6 +16,7 @@ import { StatusBadge } from "../../components/common/StatusBadge";
 import { useCart } from "../../store/CartContext";
 import { theme } from "../../theme/tokens";
 import type { Product } from "../../types/models";
+import { categoryIcon, categoryLabel } from "../../utils/categories";
 import { formatCentsToEur } from "../../utils/format";
 import type { RootStackParamList } from "../../navigation/types";
 
@@ -26,7 +26,6 @@ type CatalogProduct = {
   name: string;
   brand: string | null;
   category: string | null;
-  imageUrl: string | null;
   priceCents: number;
   status: "ACTIVE" | "INACTIVE";
 };
@@ -39,7 +38,6 @@ const PRODUCT_QUERY = `
       name
       brand
       category
-      imageUrl
       priceCents
       status
     }
@@ -48,11 +46,10 @@ const PRODUCT_QUERY = `
 
 type Props = NativeStackScreenProps<RootStackParamList, "ProductDetail">;
 
-export function ProductDetailScreen({ route }: Props) {
+export function ProductDetailScreen({ route, navigation }: Props) {
   const cart = useCart();
   const [product, setProduct] = useState<Product | null>(null);
   const [quantity, setQuantity] = useState<number | null>(null);
-  const [imageUrl, setImageUrl] = useState<string | null>(null);
   const [brand, setBrand] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
@@ -82,7 +79,6 @@ export function ProductDetailScreen({ route }: Props) {
           priceCents: result.priceCents,
           status: result.status === "ACTIVE" ? "active" : "inactive",
         });
-        setImageUrl(result.imageUrl);
         setBrand(result.brand);
       } catch (cause: unknown) {
         if (active) {
@@ -103,6 +99,7 @@ export function ProductDetailScreen({ route }: Props) {
   }, [route.params.productId]);
 
   const productId = product?.productId;
+  const inCart = cart.items.find((entry) => entry.product.productId === productId)?.quantity ?? 0;
   useEffect(() => {
     if (productId === undefined) return;
     let active = true;
@@ -138,17 +135,12 @@ export function ProductDetailScreen({ route }: Props) {
         {!loading && !error && product ? (
           <>
             <Card>
-              {imageUrl ? (
-                <Image
-                  source={{ uri: imageUrl }}
-                  style={styles.image}
-                  resizeMode="contain"
-                  accessibilityLabel={`Image de ${product.name}`}
-                />
-              ) : null}
+              <View style={styles.image}>
+                <Text style={styles.icon}>{categoryIcon(product.category)}</Text>
+              </View>
               <View style={styles.topRow}>
                 <Text style={styles.eyebrow}>
-                  {product.category || "Catégorie non renseignée"}
+                  {categoryLabel(product.category)}
                 </Text>
                 <StatusBadge status={product.status} />
               </View>
@@ -174,10 +166,11 @@ export function ProductDetailScreen({ route }: Props) {
               ) : null}
             </Card>
             {product.status === "active" ? (
-              <Button
-                label="Ajouter au panier"
-                onPress={() => cart.add(product)}
-              />
+              <>
+                {inCart > 0 ? <Text accessibilityLiveRegion="polite" style={styles.added}>{inCart} dans votre panier</Text> : null}
+                <Button label="Ajouter au panier" disabled={quantity !== null && inCart >= quantity} onPress={() => cart.add(product)} />
+                {inCart > 0 ? <Button label="Voir le panier" onPress={() => navigation.navigate("MainTabs", { screen: "Cart" })} /> : null}
+              </>
             ) : null}
           </>
         ) : null}
@@ -189,7 +182,9 @@ export function ProductDetailScreen({ route }: Props) {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.bg },
   content: { padding: theme.spacing.lg, gap: theme.spacing.md },
-  image: { width: "100%", height: 220, marginBottom: theme.spacing.md },
+  image: { height: 180, marginBottom: theme.spacing.md, borderRadius: 12, backgroundColor: "#F5F5F0", alignItems: "center", justifyContent: "center" },
+  icon: { fontSize: 84 },
+  added: { textAlign: "center", fontWeight: "600" },
   topRow: {
     flexDirection: "row",
     justifyContent: "space-between",

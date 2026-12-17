@@ -1,78 +1,35 @@
-# ReMarket Mobile
+# Market, application mobile
 
-Application Expo React Native + TypeScript du parcours client B2C, restaurateur
-TerroirDirect B2B et scan QR.
+Application Expo (React Native et TypeScript) pour les clients : catalogue, scan de code-barres, panier, commande et suivi.
 
-## Prérequis
+## Lancer
 
-- Node.js 20 ou supérieur
-- npm
-- Docker Desktop avec la plateforme ReMarket démarrée
-- Android Studio / émulateur Android, ou Xcode / simulateur iOS
-- Expo Go pour un téléphone physique
+Market doit déjà tourner (`./start.sh` à la racine). Puis, dans ce dossier :
 
-## Configuration
-
-Depuis ce dossier :
-
-```powershell
-Copy-Item .env.example .env
+```bash
 npm install
-npx expo start
+```
+```bash
+npm run web -- --port 8082
 ```
 
-Variables disponibles :
-
-| Variable | Valeur locale |
+| Où l'ouvrir | Comment |
 |---|---|
-| `EXPO_PUBLIC_API_GATEWAY_URL` | laisser vide pour utiliser Traefik sur le port 80; définir l'URL de l'ordinateur pour un téléphone physique |
-| `EXPO_PUBLIC_REST_BASE_PATH` | `/v1` |
-| `EXPO_PUBLIC_GRAPHQL_PATH` | `/v1/graphql` |
-| `EXPO_PUBLIC_API_TIMEOUT_MS` | `8000` |
-| `EXPO_PUBLIC_USE_MOCK_FALLBACK` | `false` |
-| `EXPO_PUBLIC_PAYMENT_SIMULATION_ENABLED` | `false` (test UI only; requires backend enablement) |
+| Sur l'ordinateur | http://localhost:8082, avec l'affichage téléphone du navigateur |
+| Sur un téléphone, même Wi-Fi | `http://ADRESSE_IP_DE_L_ORDINATEUR:8082` dans son navigateur |
+| Application installée sur Android | Android Studio, puis `npm run android` |
+| Simulateur iPhone | Xcode complet, puis `npm run ios` |
 
-Sans surcharge, Android utilise `http://10.0.2.2` et iOS/Web
-`http://localhost`, sur le port 80 exposé par Traefik. Sur un téléphone
-physique, renseignez l'adresse IP locale de l'ordinateur plutôt que
-`localhost`, par exemple `http://192.168.1.20`.
+L'application utilise Expo 51 : l'Expo Go de l'App Store, plus récent, ne peut pas l'ouvrir.
 
-En mode Expo Web, si Metro choisit le port `8283`, Compose autorise cette
-origine pour les appels CORS vers la passerelle. Après modification de
-`docker-compose.yml`, appliquez-la avec `docker compose up -d`.
+Elle trouve seule l'adresse de Market : c'est l'ordinateur qui la sert. Pour en choisir une autre, remplissez `EXPO_PUBLIC_API_GATEWAY_URL`.
+Dans un navigateur, la caméra n'est autorisée que sur `localhost` ou en HTTPS ; ailleurs, on saisit le code-barres.
 
-## Lancement avec Docker
+## Vérifier
 
-Depuis la racine du dépôt :
-
-```powershell
-docker compose --env-file .env up --build
-```
-
-Traefik doit exposer le port `80` (ou l'URL configurée dans
-`EXPO_PUBLIC_API_GATEWAY_URL`). Puis, dans `mobile/` :
-
-```powershell
-npx expo start
-```
-
-- Appuyer sur `a` pour Android
-- Appuyer sur `i` pour iOS
-- Appuyer sur `w` pour ouvrir la variante web
-- Scanner le QR Expo avec Expo Go sur téléphone physique
-
-## Vérifications
-
-```powershell
+```bash
 npm run typecheck
-npm run lint
+```
+```bash
 npm test
 ```
-
-Le fichier `.env` reste ignoré par Git. Aucun secret ou jeton n'est commité.
-
-Le choix de paiement accepté/refusé est un simulateur de test sans données de
-carte. Pour l'utiliser localement, activez-le dans `mobile/.env` et définissez
-`PAYMENT_SIMULATION_ENABLED=true` côté Compose. Le backend reste désactivé par
-défaut et doit toujours confirmer le résultat ; ne l'activez jamais en
-production. La connexion n'est demandée qu'au moment de confirmer une commande.

@@ -44,6 +44,7 @@ function MainTabs() {
             accessibilityRole="button"
             accessibilityLabel="Se déconnecter"
             hitSlop={10}
+            style={{ marginRight: 16 }}
           >
             <Text style={{ color: theme.accent, fontWeight: "700" }}>Déconnexion</Text>
           </Pressable>
