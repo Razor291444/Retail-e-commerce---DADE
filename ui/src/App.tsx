@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { api, currentSession, login, logout, whenSessionExpires, type Role, type Session } from "./api";
+import { api, currentSession, internationalPhone, login, loginWithCode, logout, requestCode, whenSessionExpires, type Role, type Session } from "./api";
 import { Access } from "./pages/Access";
 import { Alerts, type AlertPage } from "./pages/Alerts";
 import { Catalog } from "./pages/Catalog";
-import { DataLake } from "./pages/DataLake";
 import { Logistics } from "./pages/Logistics";
 import { Observability } from "./pages/Observability";
 import { Orders } from "./pages/Orders";
 import { Overview } from "./pages/Overview";
-import { Field, messageOf, Note, Required, useLive } from "./ui";
+import { Field, messageOf, Note, useLive } from "./ui";
 
 export interface PageProps { roles: Role[]; can: (...roles: Role[]) => boolean; go: (tab: string, search?: string) => void; search: string }
 
@@ -19,7 +18,6 @@ const TABS: { id: string; label: string; hint: string; roles: Role[]; page: (pro
   { id: "catalogue", label: "Catalogue", hint: "Les produits, leur prix et leur stock", roles: [...STAFF, "customer"], page: Catalog },
   { id: "logistique", label: "Stock & entrepôts", hint: "Les ruptures, les livraisons et la place disponible", roles: ["admin", "analyst", "logistics"], page: Logistics },
   { id: "alertes", label: "Alertes", hint: "Détectées en direct par Spark à partir des événements Kafka", roles: [...STAFF, "customer"], page: Alerts },
-  { id: "donnees", label: "Data Lake", hint: "Les données de l'entreprise, de la source à l'analyse", roles: ["admin", "analyst", "logistics"], page: DataLake },
   { id: "observabilite", label: "Observabilité", hint: "L'état de chaque service", roles: ["admin", "analyst"], page: Observability },
   { id: "acces", label: "Accès & rôles", hint: "Qui peut faire quoi", roles: ["admin"], page: Access },
 ];
@@ -27,32 +25,59 @@ export const ROLE_LABELS: Record<Role, string> = {
   admin: "Administrateur", catalog_manager: "Catalogue", analyst: "Analyste", logistics: "Logistique", service_account: "Service interne", customer: "Client",
 };
 
+const RESEND = 30;
+
+/** Deux façons de se connecter : le mot de passe, ou un code reçu par SMS. */
 function Login({ onLogin }: { onLogin: (session: Session) => void }) {
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
+  const [way, setWay] = useState<"email" | "sms">("email");
+  const [email, setEmail] = useState(""), [password, setPassword] = useState("");
+  const [phone, setPhone] = useState(""), [sentTo, setSentTo] = useState(""), [code, setCode] = useState(""), [wait, setWait] = useState(0);
+  const [error, setError] = useState(""), [busy, setBusy] = useState(false);
+  useEffect(() => { if (!wait) return; const timer = setTimeout(() => setWait(wait - 1), 1000); return () => clearTimeout(timer); }, [wait]);
+  const run = async (work: () => Promise<void>) => {
     setBusy(true); setError("");
-    try { onLogin(await login(email.trim().toLowerCase(), password)); } catch (problem) { setError(messageOf(problem)); setBusy(false); }
+    try { await work(); } catch (problem) { setError(messageOf(problem)); }
+    setBusy(false);
   };
+  const sendCode = () => run(async () => {
+    const number = internationalPhone(phone);
+    if (!number) throw new Error("Ce numéro n'est pas valide. Exemple : 06 12 34 56 78.");
+    await requestCode(number); setSentTo(number); setCode(""); setWait(RESEND);
+  });
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (way === "sms" && !sentTo) void sendCode();
+    else void run(async () => onLogin(way === "email" ? await login(email.trim().toLowerCase(), password) : await loginWithCode(sentTo, code)));
+  };
+  const choose = (next: "email" | "sms") => { setWay(next); setError(""); };
   return (
     <main className="login">
       <form onSubmit={submit}>
-        <div className="brand"><Logo /> Market</div>
+        <div className="brand"><Logo /> Zando</div>
         <h1>Connexion</h1>
-        <Required />
-        <Field label="Email" required><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus /></Field>
-        <Field label="Mot de passe" required><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></Field>
+        <div className="tabs" role="tablist" aria-label="Moyen de connexion">
+          <button type="button" role="tab" aria-selected={way === "email"} onClick={() => choose("email")}>Email</button>
+          <button type="button" role="tab" aria-selected={way === "sms"} onClick={() => choose("sms")}>Code par SMS</button>
+        </div>
+        {way === "email" && <>
+          <Field label="Email" required><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus /></Field>
+          <Field label="Mot de passe" required><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></Field>
+        </>}
+        {way === "sms" && !sentTo && <Field label="Numéro de téléphone" required hint="Le numéro enregistré sur votre compte."><input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="06 12 34 56 78" autoComplete="tel" required autoFocus /></Field>}
+        {way === "sms" && sentTo && <>
+          <p className="muted">Si le {sentTo} est enregistré sur un compte, un code vient de lui être envoyé. Il est valable 5 minutes.</p>
+          <Field label="Code reçu" required><input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" title="6 chiffres" required autoFocus /></Field>
+        </>}
         <Note>{error}</Note>
-        <button className="primary" disabled={busy}>{busy ? "Connexion..." : "Se connecter"}</button>
+        <button className="primary" disabled={busy}>{way === "sms" && !sentTo ? (busy ? "Envoi..." : "Recevoir un code") : busy ? "Connexion..." : "Se connecter"}</button>
+        {way === "sms" && sentTo && <p className="row between"><button type="button" className="link" onClick={() => { setSentTo(""); setError(""); }}>Changer de numéro</button>
+          <button type="button" className="link" disabled={busy || wait > 0} onClick={sendCode}>{wait ? `Renvoyer dans ${wait} s` : "Renvoyer le code"}</button></p>}
       </form>
     </main>
   );
 }
 
-const Logo = () => <svg viewBox="0 0 32 32" width="26" aria-hidden><rect width="32" height="32" rx="8" fill="#2563EB" /><path d="M8 23V10l8 7 8-7v13" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+const Logo = () => <img className="logo" src="/logo.png" width="32" height="32" alt="" />;
 
 /** Nombre d'alertes en cours, visible depuis toutes les pages. */
 function AlertBadge() {
@@ -79,7 +104,7 @@ export function App() {
   return (
     <div className="layout">
       <aside>
-        <div className="brand"><Logo /> Market</div>
+        <div className="brand"><Logo /> Zando</div>
         <nav aria-label="Pages">
           {TABS.map((tab) => {
             const open = allowed.includes(tab);

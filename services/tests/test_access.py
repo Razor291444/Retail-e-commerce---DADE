@@ -59,6 +59,12 @@ class GatewayTests(unittest.TestCase):
                 with self.subTest(route=f"{rule.method} {path}", role=role):
                     self.assertEqual(self.ask(rule.method, path, token(role)), expected)
 
+    def test_the_shop_is_open_without_an_account(self):
+        for rule in RULES:
+            with self.subTest(route=f"{rule.method} {rule.path}"):
+                self.assertEqual(self.ask(rule.method, rule.path.replace("{id}", "1")), 204 if find_rule(rule.method, rule.path).public else 401)
+        self.assertEqual(self.ask("POST", "/v1/graphql", token(CUSTOMER, lifetime=-5)), 401)     # un mauvais jeton reste refusé
+
     def test_unknown_route_is_refused_even_for_admin(self):
         self.assertEqual(self.ask("GET", "/v1/secret", token(ADMIN)), 404)
         self.assertEqual(self.ask("DELETE", "/v1/orders/1", token(ADMIN)), 404)
@@ -67,6 +73,8 @@ class GatewayTests(unittest.TestCase):
 class MatrixTests(unittest.TestCase):
     def test_sensitive_rules(self):
         self.assertEqual(find_rule("POST", "/v1/payments").roles, {ADMIN, SERVICE})
+        self.assertEqual(find_rule("POST", "/v1/orders/1/payment").roles, {CUSTOMER, SERVICE})     # l'équipe ne paie pas
+        self.assertEqual({r.path for r in RULES if r.public}, {"/v1/graphql", "/v1/inventory/availability", "/v1/clickstream-events"})
         self.assertEqual(find_rule("GET", "/v1/admin/users").roles, {ADMIN})
         self.assertNotIn(CUSTOMER, find_rule("GET", "/v1/inventory").roles)
         self.assertNotIn(ANALYST, find_rule("PATCH", "/v1/orders/1/status").roles)
@@ -76,7 +84,7 @@ class MatrixTests(unittest.TestCase):
 
     def test_contract_describes_exactly_the_same_routes(self):
         paths = yaml.safe_load(CONTRACT.read_text())["paths"]
-        public = {"POST /v1/auth/login", "POST /v1/auth/refresh"}
+        public = {"POST /v1/auth/login", "POST /v1/auth/refresh", "POST /v1/auth/otp/request", "POST /v1/auth/otp/verify"}
         documented = {f"{verb.upper()} {path}" for path, verbs in paths.items() for verb in verbs if verb != "parameters"}
         self.assertEqual(documented - public, {f"{r.method} {r.path}" for r in RULES})
 

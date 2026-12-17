@@ -9,6 +9,7 @@
 | Commandes (Python) | Commande et Saga | schéma `orders` | REST |
 | Stock (Python) | Quantités, réservations, entrepôts | schéma `inventory` | REST |
 | Paiement (Java) | Encaissement simulé, refusé au-dessus de 200 € | schéma `payments` | REST |
+| SMS (Python) | Envoi des codes de connexion : Twilio, ou téléphone de démonstration | aucune | REST interne |
 | Dashboard (Python) | Indicateurs, alertes, Data Lake, santé | schémas `analytics` et `lake` | REST |
 
 Chaque service a son propre compte SQL, limité à son schéma. Aucune clé étrangère ne relie deux services. **Seul Commandes appelle les autres** ; tout le reste passe par Kafka.
@@ -19,7 +20,7 @@ Chaque service a son propre compte SQL, limité à son schéma. Aucune clé étr
 1. Commandes demande les prix au Catalogue, puis enregistre la commande (`PENDING`).
 2. Stock **réserve** les quantités : la commande passe à `AWAITING_PAYMENT`. Rien n'est débité.
 
-**Payer** (10 minutes au plus)
+**Payer** (10 minutes au plus, par le client seulement). Sur le mobile, le panier reste plein jusqu'au paiement.
 
 3. Paiement **encaisse**.
 4. Stock **confirme** la sortie : la commande passe à `PAID`, puis `PREPARING` et `DELIVERED`.
@@ -69,17 +70,19 @@ Les seuils sont dans la table `analytics.alert_settings`. L'administrateur les c
 
 - Jeton JWT de 15 minutes signé en RS256, renouvelable une fois par refresh token ; mots de passe hachés avec bcrypt.
 - Droits vérifiés **deux fois** : à la passerelle, puis dans chaque service. Une route non déclarée est refusée.
+- Connexion par mot de passe ou par code SMS : 6 chiffres, 5 minutes, 3 essais, 5 codes au plus par quart d'heure. Le code est haché en base.
+- Sans connexion, on peut seulement lire le catalogue et les quantités disponibles. Commander et payer demandent un compte.
 - Débit limité, plus strictement sur la connexion. Chaque refus est journalisé et compté.
 - Tous les ports internes ne répondent que sur l'ordinateur ; seul le port 80 est ouvert au réseau.
 - Aucun secret dans le dépôt : `start.sh` les crée.
 
 ## Supervision
 
-Prometheus relève les mesures toutes les 5 secondes, Tempo garde les traces (10 % des requêtes), **Loki** rassemble les journaux de tous les conteneurs pendant 3 jours, et Grafana affiche le tout. Les journaux se lisent aussi dans l'écran Observabilité. Aux mesures techniques s'ajoutent des mesures métier : commandes par statut, alertes créées, produits en rupture. Un identifiant `X-Request-ID` suit chaque requête dans les journaux de tous les services.
+Prometheus relève les mesures toutes les 5 secondes, Tempo garde les traces (10 % des requêtes), **Loki** rassemble les journaux de tous les conteneurs pendant 3 jours, et Grafana affiche le tout. Les journaux se lisent dans Grafana. Aux mesures techniques s'ajoutent des mesures métier : commandes par statut, alertes créées, produits en rupture. Un identifiant `X-Request-ID` suit chaque requête dans les journaux de tous les services.
 
 ## Limites connues
 
 - Tout tourne sur **un seul ordinateur** : PostgreSQL et MongoDB n'ont pas de copie de secours. Une panne de la machine arrête tout ; la sauvegarde permet de repartir.
 - La passerelle parle HTTP. Une mise en ligne demanderait HTTPS.
-- Le paiement est simulé.
+- Le paiement est simulé. Les SMS le sont aussi tant qu'aucun compte Twilio n'est renseigné.
 - Pendant un traitement du Data Lake, les réponses sont plus lentes : il partage le processeur du site.

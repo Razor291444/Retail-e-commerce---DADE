@@ -127,14 +127,17 @@ def set_stock(product_id: int, warehouse_id: int | None, quantity: int, threshol
 
 
 def restock(product_id: int, warehouse_id: int, quantity: int, threshold: int | None, correlation_id: str | None = None) -> dict[str, Any]:
-    """Ajoute une livraison au stock. L'ajout est fait par la base : deux livraisons simultanées comptent toutes les deux."""
+    """Ajoute une livraison, même dans un entrepôt où le produit n'était pas encore.
+    L'ajout est fait par la base : deux livraisons simultanées comptent toutes les deux."""
     with pool.connection() as conn:
         conn.execute("SELECT pg_advisory_xact_lock(hashtext('warehouse'), %s)", (warehouse_id,))
+        if not conn.execute("SELECT 1 FROM inventory.stock WHERE product_id = %s", (product_id,)).fetchone():
+            raise StockError(404, "NOT_FOUND", "Aucun stock pour ce produit.")
         _check_capacity(conn, warehouse_id, quantity)
-        if not conn.execute("UPDATE inventory.stock SET quantity = quantity + %s, reorder_threshold = COALESCE(%s, reorder_threshold), "
-                            "updated_at = now() WHERE product_id = %s AND warehouse_id = %s",
-                            (quantity, threshold, product_id, warehouse_id)).rowcount:
-            raise StockError(404, "NOT_FOUND", "Ce produit n'est pas stocké dans cet entrepôt.")
+        conn.execute("INSERT INTO inventory.stock AS s (product_id, warehouse_id, quantity, reorder_threshold) "
+                     "VALUES (%(p)s, %(w)s, %(q)s, COALESCE(%(t)s, %(d)s)) ON CONFLICT (product_id, warehouse_id) DO UPDATE SET "
+                     "quantity = s.quantity + %(q)s, reorder_threshold = COALESCE(%(t)s, s.reorder_threshold), updated_at = now()",
+                     {"p": product_id, "w": warehouse_id, "q": quantity, "t": threshold, "d": DEFAULT_THRESHOLD})
         _stock_event(conn, product_id, warehouse_id, correlation_id)
         line = _line(conn.execute(f"SELECT {LINE_COLUMNS} WHERE s.product_id = %s AND s.warehouse_id = %s", (product_id, warehouse_id)).fetchone())
     LOG.info("stock_restocked", extra={"product_id": product_id, "warehouse_id": warehouse_id, "quantity": quantity})
@@ -211,41 +214,65 @@ def search(product_ids: list[int] | None, warehouse_id: int | None, state: str |
     return {"items": [_line(row) for row in rows], "total": total, "limit": limit, "offset": offset}
 
 
-def product_stock(product_id: int) -> dict[str, Any] | None:
-    page = search([product_id], None, None, 100, 0)
-    if not page["items"]:
-        return None
-    return {"product_id": product_id, "available_quantity": sum(i["available_quantity"] for i in page["items"]),
-            "quantity": sum(i["quantity"] for i in page["items"]), "warehouses": page["items"]}
+# Un produit, tous entrepôts confondus : c'est le même total que dans le catalogue et sur le mobile.
+BY_PRODUCT = ("SELECT product_id, sum(quantity)::int AS quantity, sum(reserved_quantity)::int AS reserved, "
+              "sum(quantity - reserved_quantity)::int AS available, max(reorder_threshold) AS threshold, "
+              "count(*) FILTER (WHERE quantity = reserved_quantity) AS empty FROM inventory.stock GROUP BY product_id")
+PRODUCT_STATES = {"out": "available = 0", "low": "available > 0 AND available <= threshold", "tension": "available <= threshold",
+                  "gap": "available > 0 AND empty > 0", "ok": "available > threshold"}
 
 
-def availability(product_ids: list[int]) -> list[dict[str, int]]:
+def _status(available: int, threshold: int) -> str:
+    return "RUPTURE" if available == 0 else "FAIBLE" if available <= threshold else "OK"
+
+
+def products(product_ids: list[int] | None, warehouse_id: int | None, state: str | None, limit: int, offset: int) -> dict[str, Any]:
+    where = ("WHERE (%(ids)s::int[] IS NULL OR product_id = ANY(%(ids)s)) AND (%(warehouse)s::int IS NULL OR EXISTS "
+             "(SELECT 1 FROM inventory.stock s WHERE s.product_id = p.product_id AND s.warehouse_id = %(warehouse)s)) "
+             f"AND {PRODUCT_STATES.get(state or '', 'TRUE')}")
+    order = "available, product_id" if state else "product_id"
+    values = {"ids": product_ids, "warehouse": warehouse_id, "limit": limit, "offset": offset}
     with pool.connection() as conn:
-        rows = conn.execute("SELECT product_id, sum(quantity - reserved_quantity)::int FROM inventory.stock "
-                            "WHERE product_id = ANY(%s) GROUP BY product_id", (product_ids,)).fetchall()
-    return [{"product_id": r[0], "available_quantity": r[1]} for r in rows]
+        total = conn.execute(f"SELECT count(*) FROM ({BY_PRODUCT}) p {where}", values).fetchone()[0]
+        rows = conn.execute(f"SELECT product_id, quantity, reserved, available, threshold FROM ({BY_PRODUCT}) p {where} "
+                            f"ORDER BY {order} LIMIT %(limit)s OFFSET %(offset)s", values).fetchall()
+        lines = [_line(row) for row in conn.execute(f"SELECT {LINE_COLUMNS} WHERE s.product_id = ANY(%s) ORDER BY s.warehouse_id",
+                                                    ([row[0] for row in rows],))]
+    return {"items": [{"product_id": p, "quantity": quantity, "reserved_quantity": reserved, "available_quantity": available,
+                       "reorder_threshold": threshold, "status": _status(available, threshold),
+                       "warehouses": [line for line in lines if line["product_id"] == p]}
+                      for p, quantity, reserved, available, threshold in rows], "total": total, "limit": limit, "offset": offset}
+
+
+def product_stock(product_id: int) -> dict[str, Any] | None:
+    return next(iter(products([product_id], None, None, 1, 0)["items"]), None)
+
+
+def availability(product_ids: list[int]) -> list[dict[str, Any]]:
+    with pool.connection() as conn:
+        rows = conn.execute(f"SELECT product_id, available, threshold FROM ({BY_PRODUCT}) p WHERE product_id = ANY(%s)", (product_ids,)).fetchall()
+    return [{"product_id": p, "available_quantity": available, "status": _status(available, threshold)} for p, available, threshold in rows]
 
 
 def summary() -> dict[str, Any]:
     """Un produit est en rupture quand il n'a plus rien de disponible, tous entrepôts confondus."""
     with pool.connection() as conn:
-        products, out, low = conn.execute(
-            "SELECT count(*), count(*) FILTER (WHERE available = 0), count(*) FILTER (WHERE available > 0 AND available <= threshold) "
-            "FROM (SELECT sum(quantity - reserved_quantity) AS available, max(reorder_threshold) AS threshold "
-            "      FROM inventory.stock GROUP BY product_id) p").fetchone()
-        lines = conn.execute(f"SELECT count(*) FILTER (WHERE {AVAILABLE} = 0), count(*) FILTER (WHERE {AVAILABLE} > 0 AND "
-                             f"{AVAILABLE} <= s.reorder_threshold), count(*) FROM inventory.stock s").fetchone()
-    return {"products": products, "out_of_stock": out, "low_stock": low,
-            "lines": {"out": lines[0], "low": lines[1], "total": lines[2]},
-            "out_of_stock_rate_pct": round(100 * out / products, 2) if products else 0.0}
+        count, out, low, gap, units, reserved = conn.execute(
+            "SELECT count(*), " + ", ".join(f"count(*) FILTER (WHERE {PRODUCT_STATES[state]})" for state in ("out", "low", "gap"))
+            + f", COALESCE(sum(quantity), 0)::bigint, COALESCE(sum(reserved), 0)::bigint FROM ({BY_PRODUCT}) p").fetchone()
+    return {"products": count, "out_of_stock": out, "low_stock": low, "empty_somewhere": gap,
+            "units": {"stored": units, "reserved": reserved, "available": units - reserved},
+            "out_of_stock_rate_pct": round(100 * out / count, 2) if count else 0.0}
 
 
 def warehouses() -> list[dict[str, Any]]:
     with pool.connection() as conn:
-        rows = conn.execute("SELECT warehouse_id, name, city, capacity_units, stored_units, fill_rate_pct, status "
-                            "FROM inventory.v_warehouse_fill ORDER BY warehouse_id").fetchall()
-    return [{"id": r[0], "name": r[1], "city": r[2], "capacity_units": r[3], "stored_units": r[4],
-             "fill_rate_pct": float(r[5]), "status": r[6]} for r in rows]
+        rows = conn.execute("SELECT v.warehouse_id, v.name, v.city, v.capacity_units, v.stored_units, v.fill_rate_pct, v.status, "
+                            "count(s.product_id), COALESCE(sum(s.reserved_quantity), 0)::bigint FROM inventory.v_warehouse_fill v "
+                            "LEFT JOIN inventory.stock s ON s.warehouse_id = v.warehouse_id "
+                            "GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1").fetchall()
+    return [{"id": r[0], "name": r[1], "city": r[2], "capacity_units": r[3], "stored_units": r[4], "fill_rate_pct": float(r[5]),
+             "status": r[6], "products": r[7], "reserved_units": r[8], "available_units": r[4] - r[8]} for r in rows]
 
 
 def set_capacity(warehouse_id: int, capacity: int) -> None:

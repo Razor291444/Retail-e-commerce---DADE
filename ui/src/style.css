@@ -139,7 +139,8 @@ dl { display: grid; grid-template-columns: auto 1fr; gap: 5px 18px; font-size: 1
 .thresholds { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 18px; } .threshold { display: grid; gap: 9px; justify-items: start; align-content: start; } .threshold .row { color: var(--muted); font-size: 14px; flex-wrap: nowrap; } label .qty { width: 92px; }
 .pay { display: grid; gap: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 14px; background: var(--bg); } .pay .cards { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .pay .cards label { display: flex; gap: 9px; align-items: center; background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; color: var(--ink); font-size: 14px; cursor: pointer; } .pay .cards input { width: auto; } .pay .cards label:has(:checked) { border-color: var(--accent); }
-.logs { font-size: 13px; } .logs td { vertical-align: top; } .logs td:first-child { white-space: nowrap; } .logs .mono { font-size: 12px; overflow-wrap: anywhere; } .logs pre { white-space: pre-wrap; margin: 6px 0 0; font-size: 11.5px; }
 @media (max-width: 420px) { .pay .cards { grid-template-columns: minmax(0, 1fr); } }
 
 .when { white-space: nowrap; }
+.logo { border-radius: 8px; flex: none; } .login .logo { width: 40px; height: 40px; border: 1px solid var(--line); }
+.tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--bg); border-radius: 10px; } .tabs button { border: 0; background: none; color: var(--muted); } .tabs [aria-selected="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .12); }

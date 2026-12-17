@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
+  Platform,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -254,6 +255,11 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
           <View style={styles.errorCopy}>
             <Text style={styles.errorTitle}>Connexion au catalogue impossible</Text>
             <Text style={styles.errorText}>{errorMsg}</Text>
+            {Platform.OS !== 'web' ? (
+              <Pressable onPress={() => navigation.navigate('Server')} accessibilityRole="button">
+                <Text style={styles.serverLink}>Changer l’adresse du serveur</Text>
+              </Pressable>
+            ) : null}
           </View>
           <Pressable
             onPress={loadCatalog}
@@ -607,6 +613,7 @@ const styles = StyleSheet.create({
   },
   errorCopy: { flex: 1 },
   errorTitle: { color: '#B42318', fontSize: 12, fontWeight: '700' },
+  serverLink: { color: '#2563EB', fontSize: 12, fontWeight: '700', marginTop: 8 },
   errorText: { color: '#912018', fontSize: 11, lineHeight: 16, marginTop: 3 },
   retryButton: {
     borderRadius: 9,

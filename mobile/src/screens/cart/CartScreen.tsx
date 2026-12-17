@@ -23,14 +23,17 @@ export const CartScreen: React.FC<Props> = ({ navigation }) => {
   const cart = useCart();
   const { items, totalCents } = cart;
   const [eventError, setEventError] = useState<string | null>(null);
+  const stack = () => navigation.getParent<NativeStackNavigationProp<RootStackParamList>>();
   const handleCheckout = () => {
+    if (cart.pending && cart.unchanged) {
+      stack()?.navigate('OrderTracking', { orderId: cart.pending.id });
+      return;
+    }
     void sendClickstreamEvent('CHECKOUT_STARTED').then(
       () => setEventError(null),
       () => setEventError('Le début du paiement n’a pas pu être transmis au service d’alertes.'),
     );
-    navigation
-      .getParent<NativeStackNavigationProp<RootStackParamList>>()
-      ?.navigate('Checkout');
+    stack()?.navigate('Checkout');
   };
 
   return (
@@ -89,8 +92,15 @@ export const CartScreen: React.FC<Props> = ({ navigation }) => {
           <Text style={styles.totalLabel}>Total TTC</Text>
           <Text style={styles.totalValue}>{formatEur(totalCents)}</Text>
         </View>
+        {cart.pending && items.length > 0 ? (
+          <Text style={styles.pending}>
+            {cart.unchanged
+              ? `La commande n° ${cart.pending.id} attend votre paiement.`
+              : `Votre panier a changé : il remplacera la commande n° ${cart.pending.id}, pas encore payée.`}
+          </Text>
+        ) : null}
         <Button
-          label="Commander"
+          label={cart.unchanged ? "Payer la commande" : "Commander"}
           disabled={items.length === 0}
           onPress={handleCheckout}
           style={styles.payBtn}
@@ -140,6 +150,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 15,
   },
+  pending: { color: '#475467', fontSize: 13, marginBottom: 12 },
   totalRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',

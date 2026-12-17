@@ -36,7 +36,7 @@ async def lifespan(_: FastAPI):
     pool.close()
 
 
-app = FastAPI(title="Market - Stock", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Zando - Stock", version="1.0.0", lifespan=lifespan)
 configure_observability(app, "inventory-service")
 install_error_handlers(app)
 
@@ -84,6 +84,13 @@ def list_stock(product_ids: Annotated[list[Annotated[int, Field(gt=0, le=MAX_INT
                warehouse_id: int | None = Query(default=None, gt=0), state: Literal["out", "low", "tension", "ok"] | None = None,
                limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
     return repository.search(product_ids, warehouse_id, state, limit, offset)
+
+
+@app.get("/v1/inventory/products", dependencies=[allow("GET", "/v1/inventory/products")])
+def list_products(product_ids: Annotated[list[Annotated[int, Field(gt=0, le=MAX_INT)]] | None, Query(max_length=200)] = None,
+                  warehouse_id: int | None = Query(default=None, gt=0), state: Literal["out", "low", "tension", "gap", "ok"] | None = None,
+                  limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
+    return repository.products(product_ids, warehouse_id, state, limit, offset)
 
 
 @app.get("/v1/inventory/summary", dependencies=[allow("GET", "/v1/inventory/summary")])

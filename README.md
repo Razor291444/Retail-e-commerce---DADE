@@ -1,4 +1,4 @@
-# Market
+# Zando
 
 Marketplace alimentaire construite comme une vraie plateforme data : microservices, événements Kafka, calculs Spark en temps réel, Data Lake et supervision.
 
@@ -15,12 +15,15 @@ Sous Windows, lancez cette commande dans Git Bash. Le premier lancement téléch
 | Adresse | Contenu |
 |---|---|
 | http://localhost | Le site |
-| http://localhost:3001 | Grafana : courbes et traces (compte `admin`, mot de passe `GRAFANA_ADMIN_PASSWORD` du fichier `.env`) |
+| http://localhost:3001 | Grafana : courbes, traces et journaux (compte `admin`, mot de passe `GRAFANA_ADMIN_PASSWORD` du fichier `.env`) |
+| http://localhost:8091 | SMS de connexion reçus par le téléphone de démonstration |
 | http://localhost:9090 | Prometheus : mesures et alertes |
 | http://localhost:9001 | Fichiers du Data Lake (`RUSTFS_ACCESS_KEY` et `RUSTFS_SECRET_KEY`) |
 | http://localhost/contracts/openapi.yaml | Contrat des API |
 
-Cinq comptes : `admin@`, `catalogue@`, `analyste@`, `logistique@` et `client@market.example`. Leur mot de passe s'affiche à la fin de `./start.sh` (`DEMO_PASSWORD` dans `.env`).
+Cinq comptes : `admin@`, `catalogue@`, `analyste@`, `logistique@` et `client@market.example`. Leur mot de passe s'affiche à la fin de `./start.sh` (`DEMO_PASSWORD` dans `.env`). On parcourt l'application mobile sans compte : la connexion n'est demandée que pour commander.
+
+**Connexion par SMS** : le client a le numéro fictif 06 39 98 00 01, l'administrateur le 06 39 98 00 02. Sans compte Twilio, le code s'affiche sur http://localhost:8091. Pour de vrais SMS, remplissez les trois lignes `TWILIO_` de `.env`, relancez `./start.sh`, puis mettez votre numéro sur un compte dans **Accès & rôles**.
 
 | Besoin | Commande |
 |---|---|
@@ -52,7 +55,7 @@ Explications : [docs/architecture.md](docs/architecture.md) · choix techniques 
 | Dossier | Contenu |
 |---|---|
 | `ui/`, `mobile/` | Site React et application Expo |
-| `services/` | Auth et Paiement (Java), Catalogue (Java, GraphQL), Commandes, Stock, Dashboard et contrôle d'accès (Python) |
+| `services/` | Auth et Paiement (Java), Catalogue (Java, GraphQL), Commandes, Stock, Dashboard, SMS et contrôle d'accès (Python) |
 | `Streaming/spark/` | Temps réel et traitements du Data Lake |
 | `Storage/` | Tables PostgreSQL, MongoDB et générateur de données |
 | `infrastructure/` | Passerelle, supervision, sauvegarde |

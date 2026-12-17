@@ -14,7 +14,7 @@ import { PaymentPanel } from "../components/domain/PaymentPanel";
 import { SubmitButton } from "../components/common/States";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { formatCentsToEur } from "../utils/format";
-import { useCart } from "../store/CartContext";
+import { cartSignature, useCart } from "../store/CartContext";
 import { clearOrderIdempotencyKey, getOrCreateOrderIdempotencyKey } from "../api/idempotency";
 import { sendClickstreamEvent } from "../api/clickstream";
 import { apiRequest } from "../api/httpClient";
@@ -64,12 +64,40 @@ export function CheckoutScreen() {
   const [retryable, setRetryable] = useState(false);
   const [createdOrderId, setCreatedOrderId] = useState<number | null>(null);
 
+  /** Une commande non payée existe déjà : on la reprend si le panier est le même, sinon on l'annule. */
+  async function releasePending(id: number): Promise<boolean> {
+    const previous = await apiRequest<{ status: string; items: { product_id: number; quantity: number }[] }>(`/orders/${id}`)
+      .catch((cause) => {
+        if (cause?.status === 404 || cause?.status === 403) return null;      // commande d'un autre compte
+        throw cause;
+      });
+    if (previous?.status === "PENDING") {
+      setMessage(`La commande n° ${id} est encore en cours. Réessayez dans un instant.`);
+      setRetryable(true);
+      return false;
+    }
+    if (previous?.status === "AWAITING_PAYMENT") {
+      if (cart.unchanged) {
+        navigation.replace("OrderTracking", { orderId: id });
+        return false;
+      }
+      await apiRequest(`/orders/${id}/cancel`, { method: "POST" });
+    } else if (previous && ["PAID", "PREPARING", "DELIVERED"].includes(previous.status)) {
+      cart.settle(previous.items);
+      setMessage(`La commande n° ${id} est déjà payée. Vérifiez votre panier avant de commander à nouveau.`);
+      return false;
+    }
+    cart.setPending(null);
+    return true;
+  }
+
   async function order() {
     if (!cart.items.length || loading) return;
     setLoading(true);
     setMessage("Commande en cours de traitement…");
     setRetryable(false);
     try {
+      if (cart.pending && !(await releasePending(cart.pending.id))) return;
       const idempotencyKey = key || await getOrCreateOrderIdempotencyKey();
       setKey(idempotencyKey);
       const created = await apiRequest<{ id: number; status: string }>("/orders", {
@@ -89,7 +117,7 @@ export function CheckoutScreen() {
       await clearOrderIdempotencyKey(201);
       setCreatedOrderId(created.id);
       setKey("");
-      cart.clear();
+      cart.setPending({ id: created.id, signature: cartSignature(cart.items) });      // le panier se vide au paiement
       navigation.replace("OrderTracking", { orderId: created.id });
     } catch (cause) {
       const status =
@@ -129,9 +157,9 @@ export function CheckoutScreen() {
       {createdOrderId === null ? <Text style={[styles.muted, { marginBottom: 14 }]}>Confirmer réserve le stock. Vous payez à l’étape suivante.</Text> : null}
       {!tokenPair ? (
         <Card>
-          <Text style={styles.muted}>Vous pouvez parcourir le marché sans compte. Connectez-vous uniquement pour confirmer votre commande.</Text>
+          <Text style={styles.muted}>Connectez-vous pour commander et payer. Votre panier est gardé.</Text>
           <TouchableOpacity style={styles.button} onPress={() => navigation.navigate("Login")}>
-            <Text style={styles.buttonText}>Se connecter pour commander</Text>
+            <Text style={styles.buttonText}>Se connecter et commander</Text>
           </TouchableOpacity>
         </Card>
       ) : null}
@@ -157,7 +185,7 @@ const REASONS: Record<string, string> = {
   AMOUNT_LIMIT_EXCEEDED_200_EUR: "Paiement refusé au-dessus de 200 €. Vous n’avez pas été débité.",
   PAYMENT_REFUSED: "Paiement refusé. Vous n’avez pas été débité.",
   CUSTOMER_CANCELLED: "Vous avez annulé cette commande.",
-  STAFF_CANCELLED: "L’équipe Market a annulé cette commande.",
+  STAFF_CANCELLED: "L’équipe Zando a annulé cette commande.",
   PAYMENT_EXPIRED: "Le délai de paiement est dépassé.",
   INSUFFICIENT_STOCK: "Il n’y avait plus assez de stock.",
   STOCK_UNAVAILABLE: "Le service Stock ne répondait pas.",
@@ -212,10 +240,17 @@ export function OrderTrackingScreen({ route, navigation }: NativeStackScreenProp
     return () => clearInterval(timer);
   }, [refreshOrder]);
 
+  const { pending, setPending, settle } = cart;
+  useEffect(() => {
+    if (!order || pending?.id !== order.id) return;
+    if (["PAID", "PREPARING", "DELIVERED"].includes(order.status)) settle(order.items);
+    else if (order.status === "PAYMENT_FAILED" || order.status === "CANCELLED") setPending(null);
+  }, [order, pending, setPending, settle]);
+
   const orderAgain = () => {
     if (!order) return;
     order.items.forEach((item) => {
-      cart.add({ productId: item.product_id, barcode: "", name: item.product_name, category: "", priceCents: item.unit_price_cents, status: "active" }, item.quantity);
+      cart.put({ productId: item.product_id, barcode: "", name: item.product_name, category: "", priceCents: item.unit_price_cents, status: "active" }, item.quantity);
     });
     navigation.navigate("MainTabs", { screen: "Cart" });
   };

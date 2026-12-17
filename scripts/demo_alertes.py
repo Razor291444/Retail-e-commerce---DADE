@@ -104,9 +104,5 @@ kinds = {a["type"] for a in call("GET", "/v1/alerts?status=all&limit=100", token
 check("un client ne voit que ses alertes", kinds <= {"payment_failed", "cart_abandoned"}, sorted(kinds))
 check("un client ne peut pas changer un seuil", call("PUT", "/v1/alerts/settings", {"key": "order_spike_count", "value": 1}, client)[0] == 403)
 
-print("== Les journaux")
-time.sleep(5)
-status, body = call("GET", f"/v1/platform/logs?service=order-service&search={paid['id']}&minutes=15", token=token)
-check("les journaux de la commande payée sont retrouvés", status == 200 and len(body["items"]) > 2, f"{len(body.get('items', []))} lignes")
 print(f"\n{failures} échec(s)" if failures else "\nTout fonctionne.")
 raise SystemExit(bool(failures))

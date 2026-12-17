@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from jwt import PyJWKClient, PyJWKClientConnectionError, PyJWKClientError
 from prometheus_client import Counter
 
-from common.permissions import KNOWN_ROLES, roles_for
+from common.permissions import KNOWN_ROLES, find_rule, roles_for
 
 ACCESS_LOG = logging.getLogger("security.access")
 DENIED = Counter("authz_denied_total", "Requêtes refusées par le contrôle d'accès.", ("status", "reason"))
@@ -100,8 +100,13 @@ def require_role(roles: Iterable[str]):
 
 
 def allow(method: str, path: str):
-    """Même contrôle, avec les rôles lus dans la matrice des droits."""
-    return Depends(require_role(roles_for(method, path)))
+    """Même contrôle, avec les rôles lus dans la matrice des droits. Route publique sans jeton : claims vide."""
+    check = require_role(roles_for(method, path))
+    if find_rule(method, path).public:
+        def optional(request: Request) -> dict[str, Any]:
+            return check(request, current_claims(request)) if bearer_token(request.headers.get("Authorization")) else {}
+        return Depends(optional)
+    return Depends(check)
 
 
 def install_error_handlers(app: FastAPI) -> None:

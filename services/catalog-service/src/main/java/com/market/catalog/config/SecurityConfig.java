@@ -18,6 +18,7 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.web.SecurityFilterChain;
 
 /**
+ * La lecture du catalogue est ouverte à tous : on parcourt la boutique sans compte.
  * Le service vérifie lui-même le JWT (401), puis le rôle de chaque mutation avec @PreAuthorize (403) :
  * en GraphQL toutes les requêtes ont la même adresse, la passerelle ne peut donc pas les distinguer.
  */
@@ -34,7 +35,7 @@ public class SecurityConfig {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(requests -> requests
                         .requestMatchers("/actuator/health/**", "/actuator/prometheus").permitAll()
-                        .requestMatchers("/v1/graphql").authenticated()
+                        .requestMatchers("/v1/graphql").permitAll()      // lecture libre ; un jeton invalide reste refusé
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(server -> server.jwt(jwt -> jwt.jwtAuthenticationConverter(converter)))
                 .build();

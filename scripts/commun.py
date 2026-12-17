@@ -5,11 +5,12 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 os.chdir(ROOT)
-BASE = os.environ.get("MARKET_URL", "http://localhost")
+BASE = os.environ.get("MARKET_URL", "http://127.0.0.1")      # pas « localhost » : en IPv6, Docker Desktop met parfois une minute à répondre
 ENV = dict(line.split("=", 1) for line in (ROOT / ".env").read_text().splitlines() if "=" in line and not line.startswith("#"))
 
 
@@ -31,10 +32,12 @@ def call(method, path, body=None, token=None, **headers):
         return status, {"message": raw.decode(errors="replace")[:200]}
 
 
+@cache
 def login(account="admin"):
-    status, body = call("POST", "/v1/auth/login", {"email": f"{account}@market.example", "password": ENV["DEMO_PASSWORD"]})
+    password = ENV["SERVICE_ACCOUNT_PASSWORD" if account == "service" else "DEMO_PASSWORD"]
+    status, body = call("POST", "/v1/auth/login", {"email": f"{account}@market.example", "password": password})
     if status != 200:
-        raise SystemExit(f"Connexion impossible ({status}). Market est-il lancé ? ./start.sh")
+        raise SystemExit(f"Connexion impossible ({status}). Zando est-il lancé ? ./start.sh")
     return body["access_token"]
 
 
@@ -47,10 +50,11 @@ def products(token, limit=40):
 
 
 def order(token, product, quantity=1, customer=9, card="accepted"):
-    """Commande puis paie avec une carte de test. card=None : la commande reste en attente de paiement."""
+    """Commande puis paie avec une carte de test. card=None : la commande reste en attente de paiement.
+    Un administrateur ne peut pas payer : le compte technique joue le client."""
     started = time.time()
     status, body = call("POST", "/v1/orders", {"customer_id": customer, "items": [{"product_id": product["productId"], "quantity": quantity}]},
                         token, Idempotency_Key=str(uuid.uuid4()))
     if status == 201 and card:
-        status, body = call("POST", f"/v1/orders/{body['id']}/payment", {"test_card": card}, token)
+        status, body = call("POST", f"/v1/orders/{body['id']}/payment", {"test_card": card}, token if customer is None else login("service"))
     return status, body, time.time() - started

@@ -2,7 +2,7 @@
 http:
   routers:
     login:
-      rule: "Method(`POST`) && (Path(`/v1/auth/login`) || Path(`/v1/auth/refresh`))"
+      rule: "Method(`POST`) && (Path(`/v1/auth/login`) || Path(`/v1/auth/refresh`) || Path(`/v1/auth/otp/request`) || Path(`/v1/auth/otp/verify`))"
       middlewares: [cors, login-rate-limit]
       service: auth
     jwks:

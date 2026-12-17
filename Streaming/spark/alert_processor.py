@@ -208,7 +208,7 @@ def _process_cart_event(conn: psycopg.Connection, event: dict[str, Any]) -> None
             ON CONFLICT (session_id) DO UPDATE SET
                 last_cart_at=EXCLUDED.last_cart_at,
                 source=EXCLUDED.source,
-                user_id=EXCLUDED.user_id,
+                user_id=COALESCE(EXCLUDED.user_id, analytics.alert_cart_sessions.user_id),
                 checkout_started_at=NULL,
                 abandonment_alerted=false,
                 alert_dedupe_key=NULL

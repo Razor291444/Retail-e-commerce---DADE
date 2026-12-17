@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: Market - API
+  title: Zando - API
   version: 1.0.0
   description: |
     Contrat de toutes les routes REST, écrit avant le code. Le catalogue est en GraphQL :
@@ -44,6 +44,28 @@ paths:
       responses:
         '200': {description: Nouveaux jetons, content: {application/json: {schema: {$ref: '#/components/schemas/Tokens'}}}}
         '401': {$ref: '#/components/responses/Error'}
+  /v1/auth/otp/request:
+    post:
+      tags: [Auth]
+      summary: Recevoir un code de connexion par SMS
+      description: Même réponse que le numéro soit connu ou non. Cinq codes au plus par numéro en 15 minutes.
+      security: []
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [phone_number], properties: {phone_number: {$ref: '#/components/schemas/Phone'}}}}}}
+      responses:
+        '202': {description: Demande acceptée}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/auth/otp/verify:
+    post:
+      tags: [Auth]
+      summary: Se connecter avec le code reçu (5 minutes, 3 essais)
+      security: []
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [phone_number, code], properties: {phone_number: {$ref: '#/components/schemas/Phone'}, code: {type: string, pattern: '^[0-9]{6}$'}}}}}}
+      responses:
+        '200': {description: Jetons, content: {application/json: {schema: {$ref: '#/components/schemas/Tokens'}}}}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
   /v1/auth/logout:
     post:
       tags: [Auth]
@@ -105,6 +127,27 @@ paths:
         '422': {description: 'VALIDATION_ERROR', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         '503': {description: 'STOCK_UNAVAILABLE ou ORDER_PENDING (fin automatique)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         default: {$ref: '#/components/responses/Error'}
+  /v1/orders/simulation:
+    post:
+      tags: [Commandes]
+      summary: Simuler la vente complète d'un client (démonstration, admin)
+      description: Le serveur joue le client, de la réservation au paiement. Un administrateur ne paie jamais la commande d'un client.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [items, customer_id]
+              properties:
+                customer_id: {type: integer, minimum: 1}
+                outcome: {enum: [accepted, refused, cancelled], default: accepted}
+                items: {type: array, minItems: 1, maxItems: 50, items: {type: object, required: [product_id, quantity], properties: {product_id: {type: integer, minimum: 1}, quantity: {type: integer, minimum: 1, maximum: 1000}}}}
+      responses:
+        '200': {description: Commande payée ou annulée, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
   /v1/orders/{id}:
     parameters: [{$ref: '#/components/parameters/id'}]
     get:
@@ -117,8 +160,8 @@ paths:
     parameters: [{$ref: '#/components/parameters/id'}]
     post:
       tags: [Commandes]
-      summary: Payer une commande (étape 2 de la Saga)
-      description: Paiement simulé, aucune donnée bancaire. Un refus rend le stock et ferme la commande.
+      summary: Payer sa commande (étape 2 de la Saga)
+      description: Réservé au client, jamais à l'équipe. Paiement simulé, aucune donnée bancaire. Un refus rend le stock et ferme la commande.
       requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {test_card: {enum: [accepted, refused], default: accepted}}}}}}
       responses:
         '200': {description: Commande payée, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
@@ -160,7 +203,8 @@ paths:
     post:
       tags: [Commandes]
       summary: Catalogue produits (GraphQL)
-      description: Lecture pour tous les rôles. Les mutations sont réservées à admin et catalog_manager.
+      description: Lecture libre, même sans connexion. Les mutations sont réservées à admin et catalog_manager.
+      security: [{}, {jwt: []}]
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [query], properties: {query: {type: string}, variables: {type: object}}}}}}
       responses:
         '200': {description: 'Réponse GraphQL : data, et errors en cas de refus', content: {application/json: {schema: {type: object}}}}
@@ -186,6 +230,27 @@ paths:
                   - {$ref: '#/components/schemas/Page'}
                   - {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/StockLine'}}}}
         default: {$ref: '#/components/responses/Error'}
+  /v1/inventory/products:
+    get:
+      tags: [Stock]
+      summary: Stock par produit, avec le détail de chaque entrepôt
+      description: Le total est celui du catalogue et du mobile.
+      parameters:
+        - {name: product_ids, in: query, schema: {type: array, maxItems: 200, items: {type: integer}}}
+        - {name: warehouse_id, in: query, schema: {type: integer}}
+        - {name: state, in: query, description: 'gap : en stock, mais vide dans un de ses entrepôts', schema: {enum: [out, low, tension, gap, ok]}}
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/offset'}
+      responses:
+        '200':
+          description: Une page de produits
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/ProductStock'}}}}
+        default: {$ref: '#/components/responses/Error'}
   /v1/inventory/summary:
     get:
       tags: [Stock]
@@ -195,16 +260,17 @@ paths:
           description: Synthèse
           content:
             application/json:
-              schema: {type: object, properties: {products: {type: integer}, out_of_stock: {type: integer}, low_stock: {type: integer}, out_of_stock_rate_pct: {type: number}}}
+              schema: {type: object, properties: {products: {type: integer}, out_of_stock: {type: integer}, low_stock: {type: integer}, empty_somewhere: {type: integer}, units: {type: object, properties: {stored: {type: integer}, reserved: {type: integer}, available: {type: integer}}}, out_of_stock_rate_pct: {type: number}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/inventory/availability:
     get:
       tags: [Stock]
-      summary: Quantité disponible, tous entrepôts confondus
+      summary: Quantité disponible, tous entrepôts confondus (aussi sans connexion)
+      security: [{}, {jwt: []}]
       parameters:
         - {name: product_ids, in: query, required: true, schema: {type: array, minItems: 1, maxItems: 200, items: {type: integer}}}
       responses:
-        '200': {description: 'product_id et available_quantity', content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}
+        '200': {description: 'product_id, available_quantity et status', content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/inventory/{id}:
     parameters: [{$ref: '#/components/parameters/id'}]
@@ -212,7 +278,7 @@ paths:
       tags: [Stock]
       summary: Stock d'un produit dans chaque entrepôt
       responses:
-        '200': {description: Stock, content: {application/json: {schema: {type: object, properties: {product_id: {type: integer}, available_quantity: {type: integer}, quantity: {type: integer}, warehouses: {type: array, items: {$ref: '#/components/schemas/StockLine'}}}}}}}
+        '200': {description: Stock, content: {application/json: {schema: {$ref: '#/components/schemas/ProductStock'}}}}
         default: {$ref: '#/components/responses/Error'}
     put:
       tags: [Stock]
@@ -226,7 +292,7 @@ paths:
     parameters: [{$ref: '#/components/parameters/id'}]
     post:
       tags: [Stock]
-      summary: Ajouter une livraison au stock
+      summary: Ajouter une livraison au stock, dans l'entrepôt choisi
       requestBody:
         required: true
         content:
@@ -348,7 +414,8 @@ paths:
   /v1/clickstream-events:
     post:
       tags: [Dashboard]
-      summary: Envoyer un événement de navigation (web ou mobile)
+      summary: Envoyer un événement de navigation (web ou mobile, aussi sans connexion)
+      security: [{}, {jwt: []}]
       requestBody:
         required: true
         content:
@@ -379,17 +446,6 @@ paths:
       tags: [Administration]
       summary: Santé des services, retard du temps réel, disjoncteurs
       responses: {'200': {description: Mesures Prometheus, content: {application/json: {schema: {type: object}}}}, default: {$ref: '#/components/responses/Error'}}
-  /v1/platform/logs:
-    get:
-      tags: [Administration]
-      summary: Journaux de tous les services, lus dans Loki
-      parameters:
-        - {name: service, in: query, schema: {type: string}}
-        - {name: level, in: query, schema: {enum: [all, warning, error], default: all}}
-        - {name: search, in: query, description: 'Mot, numéro de commande ou request_id', schema: {type: string, maxLength: 100}}
-        - {name: minutes, in: query, schema: {type: integer, minimum: 1, maximum: 1440, default: 60}}
-        - {$ref: '#/components/parameters/limit'}
-      responses: {'200': {description: Lignes de journal, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, default: {$ref: '#/components/responses/Error'}}
   /v1/access/matrix:
     get:
       tags: [Administration]
@@ -403,14 +459,14 @@ paths:
     post:
       tags: [Administration]
       summary: Créer un utilisateur avec un rôle
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [email, password, role], properties: {email: {type: string, format: email}, password: {type: string, minLength: 12, maxLength: 72}, role: {$ref: '#/components/schemas/Role'}}}}}}
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [email, password, role], properties: {email: {type: string, format: email}, password: {type: string, minLength: 12, maxLength: 72}, phone_number: {$ref: '#/components/schemas/Phone'}, role: {$ref: '#/components/schemas/Role'}}}}}}
       responses: {'201': {description: Utilisateur, content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}, '409': {$ref: '#/components/responses/Error'}, default: {$ref: '#/components/responses/Error'}}
   /v1/admin/users/{id}:
     parameters: [{$ref: '#/components/parameters/uuid'}]
     patch:
       tags: [Administration]
-      summary: Bloquer ou débloquer (ferme ses sessions)
-      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [is_active], properties: {is_active: {type: boolean}}}}}}
+      summary: Bloquer ou débloquer (ferme ses sessions), changer le téléphone
+      requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {is_active: {type: boolean}, phone_number: {type: string, description: Vide pour retirer le numéro}}}}}}
       responses: {'204': {description: Fait}, default: {$ref: '#/components/responses/Error'}}
   /v1/admin/roles:
     post:
@@ -451,7 +507,9 @@ components:
         token_type: {const: Bearer}
         roles: {type: array, items: {type: string}}
         expires_in: {type: integer, examples: [900]}
-    User: {type: object, properties: {id: {type: string, format: uuid}, email: {type: string}, is_active: {type: boolean}, roles: {type: array, items: {type: string}}}}
+        email: {type: string}
+    User: {type: object, properties: {id: {type: string, format: uuid}, email: {type: string}, is_active: {type: boolean}, roles: {type: array, items: {type: string}}, phone_number: {type: [string, 'null']}}}
+    Phone: {type: string, pattern: '^\+[1-9][0-9]{7,14}$', examples: ['+33639980001']}
     OrderStatus: {enum: [PENDING, AWAITING_PAYMENT, PAID, PREPARING, DELIVERED, PAYMENT_FAILED, CANCELLED]}
     OrderSummary:
       type: object
@@ -493,6 +551,16 @@ components:
         detected_at: {type: string, format: date-time, description: Heure de détection par Spark}
         resolved_at: {type: [string, 'null'], format: date-time}
         details: {type: object}
+    ProductStock:
+      type: object
+      properties:
+        product_id: {type: integer}
+        quantity: {type: integer}
+        reserved_quantity: {type: integer}
+        available_quantity: {type: integer, description: Total de tous les entrepôts}
+        reorder_threshold: {type: integer}
+        status: {enum: [OK, FAIBLE, RUPTURE]}
+        warehouses: {type: array, items: {$ref: '#/components/schemas/StockLine'}}
     StockLine:
       type: object
       properties:

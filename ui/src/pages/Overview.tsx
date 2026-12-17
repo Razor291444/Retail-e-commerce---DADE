@@ -6,7 +6,7 @@ import { ago, Card, Empty, euros, Kpi, Note, number, Pill, useLive, type Tone } 
 
 interface Totals { orders_created: number; orders_confirmed: number; orders_failed: number; revenue_cents: number; average_basket_cents: number }
 interface Summary { today: Totals; yesterday_same_time: Totals; by_hour: { hour: number; orders: number; revenue_cents: number }[]; last_stream_update: string | null }
-interface StockLine { product_id: number; warehouse_id: number; warehouse_name?: string; available_quantity: number; reorder_threshold: number }
+interface StockLine { product_id: number; available_quantity: number; warehouses: { warehouse_name: string; available_quantity: number }[] }
 
 
 function Trend({ now, before }: { now: number; before: number }) {
@@ -54,7 +54,7 @@ export function Overview({ go, can }: PageProps) {
   const stock = useLive(() => api<{ products: number; out_of_stock: number; low_stock: number; out_of_stock_rate_pct: number }>("/v1/inventory/summary"), 5000);
   const alerts = useLive(() => loadAlerts(`limit=30${kind ? `&type=${kind}` : ""}`), 5000, [kind]);
   const low = useLive(async () => {
-    const lines = (await api<{ items: StockLine[] }>("/v1/inventory?state=tension&limit=8")).items;
+    const lines = (await api<{ items: StockLine[] }>("/v1/inventory/products?state=tension&limit=8")).items;
     if (!lines.length) return [];
     const ids = [...new Set(lines.map((l) => l.product_id))];
     const [names, sales] = await Promise.all([productNames(ids),
@@ -80,7 +80,7 @@ export function Overview({ go, can }: PageProps) {
             <Note>{low.error}</Note>
             <div className="scroll"><table>
               <thead><tr><th>Produit</th><th>Entrepôt</th><th className="num">Stock restant</th><th className="num">Ventes par heure</th><th>Statut</th></tr></thead>
-              <tbody>{low.data?.map((l) => <tr key={`${l.product_id}-${l.warehouse_id}`}><td>{l.name}</td><td>{l.warehouse_name?.replace("Entrepôt ", "")}</td><td className="num">{l.available_quantity}</td><td className="num">{number(l.speed, 1)}</td>
+              <tbody>{low.data?.map((l) => <tr key={l.product_id}><td>{l.name}</td><td>{l.warehouses.map((w) => w.warehouse_name.replace("Entrepôt ", "")).join(", ")}</td><td className="num">{l.available_quantity}</td><td className="num">{number(l.speed, 1)}</td>
                 <td>{l.available_quantity === 0 ? <Pill tone="bad">Rupture</Pill> : <Pill tone="warn">Stock bas</Pill>}</td></tr>)}</tbody>
             </table></div>
             {low.data?.length === 0 && <Empty>Aucun produit en tension.</Empty>}

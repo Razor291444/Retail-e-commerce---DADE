@@ -1,4 +1,4 @@
-# Plateforme Market. Lancement : ./start.sh
+# Plateforme Zando. Lancement : ./start.sh
 # Adresse du site : http://localhost
 name: market
 
@@ -228,6 +228,10 @@ services:
       AUTH_SEED_LOGISTICS_PASSWORD: ${DEMO_PASSWORD}
       AUTH_SEED_CUSTOMER_EMAIL: client@market.example
       AUTH_SEED_CUSTOMER_PASSWORD: ${DEMO_PASSWORD}
+      # Numéros fictifs, réservés par l'Arcep à cet usage. L'administrateur peut les changer dans « Accès & rôles ».
+      AUTH_SEED_PHONES: client@market.example=+33639980001,admin@market.example=+33639980002,catalogue@market.example=+33639980003,analyste@market.example=+33639980004,logistique@market.example=+33639980005
+      OTP_DELIVERY_URL: http://sms-gateway:8000/sms
+      OTP_DELIVERY_BEARER_TOKEN: ${SMS_GATEWAY_TOKEN}
     volumes: ["./secrets/jwt:/run/secrets/jwt:ro"]
     depends_on:
       db-init: {condition: service_completed_successfully}
@@ -302,6 +306,17 @@ services:
     depends_on:
       db-init: {condition: service_completed_successfully}
       kafka-init: {condition: service_completed_successfully}
+
+  sms-gateway:
+    <<: *python-service
+    build: {context: ./services, args: {SERVICE: sms-gateway}}
+    ports: ["127.0.0.1:8091:8000"]                      # téléphone de démonstration : jamais ouvert au réseau
+    environment:
+      <<: *python-env
+      SMS_GATEWAY_TOKEN: ${SMS_GATEWAY_TOKEN}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
 
   gateway-authz:
     <<: *python-service

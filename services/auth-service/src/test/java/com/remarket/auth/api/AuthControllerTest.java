@@ -54,7 +54,7 @@ class AuthControllerTest {
                                 "opaque-refresh-token",
                                 "Bearer",
                                 List.of("customer"),
-                                900),
+                                900, "member@example.test"),
                         true));
 
         mockMvc.perform(post("/v1/auth/login")

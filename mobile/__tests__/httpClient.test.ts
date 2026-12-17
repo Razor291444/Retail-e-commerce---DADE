@@ -61,15 +61,26 @@ describe("mobile API authentication", () => {
     expect(storage.get("remarket.refresh_token")).toBe("rotated-refresh");
   });
 
-  it("does not retry after refresh itself returns 401", async () => {
+  it("forgets the session when the refresh is refused, then asks once without an account", async () => {
     fetchMock
       .mockResolvedValueOnce(response(401, { detail: "expired" }))
-      .mockResolvedValueOnce(response(401, { detail: "invalid refresh" }));
+      .mockResolvedValueOnce(response(401, { detail: "invalid refresh" }))
+      .mockResolvedValueOnce(response(200, { items: [] }));
 
-    await expect(apiRequest("/api/orders")).rejects.toMatchObject({ status: 401 });
+    await expect(apiRequest("/inventory/availability")).resolves.toEqual({ items: [] });
 
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[2][1].headers.get("Authorization")).toBeNull();
     expect(storage.has("remarket.access_token")).toBe(false);
     expect(storage.has("remarket.refresh_token")).toBe(false);
+  });
+
+  it("does not loop when an anonymous request is refused", async () => {
+    storage.clear();
+    fetchMock.mockResolvedValue(response(401, { message: "Connectez-vous." }));
+
+    await expect(apiRequest("/orders")).rejects.toMatchObject({ status: 401 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

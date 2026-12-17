@@ -7,6 +7,7 @@ from commun import call, login, order, products
 
 users, duration = int(sys.argv[1]) if len(sys.argv) > 1 else 10, int(sys.argv[2]) if len(sys.argv) > 2 else 30
 token = login()
+login("service")          # évite dix connexions en même temps au départ
 catalog = products(token, 60)
 results = {"Catalogue": [], "Commandes (liste)": [], "Commande complète (Saga)": [], "Tableau de bord": []}
 errors = []

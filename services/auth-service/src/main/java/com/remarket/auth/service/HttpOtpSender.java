@@ -1,11 +1,14 @@
 package com.remarket.auth.service;
 
+import java.net.http.HttpClient;
+import java.time.Duration;
 import java.util.Map;
 
 import com.remarket.auth.api.ApiException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClient;
@@ -20,7 +23,11 @@ public class HttpOtpSender implements OtpSender {
             RestClient.Builder builder,
             @Value("${security.otp.delivery-url:}") String deliveryUrl,
             @Value("${security.otp.delivery-bearer-token:}") String bearerToken) {
-        this.restClient = builder.build();
+        // HTTP/1.1 : le passage automatique en HTTP/2 fait perdre le corps du message au service SMS.
+        JdkClientHttpRequestFactory http = new JdkClientHttpRequestFactory(HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1).connectTimeout(Duration.ofSeconds(2)).build());
+        http.setReadTimeout(Duration.ofSeconds(12));
+        this.restClient = builder.requestFactory(http).build();
         this.deliveryUrl = deliveryUrl;
         this.bearerToken = bearerToken;
     }
@@ -28,7 +35,7 @@ public class HttpOtpSender implements OtpSender {
     @Override
     public void ensureAvailable() {
         if (deliveryUrl.isBlank()) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "OTP delivery is not configured");
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "L'envoi de SMS n'est pas configuré.");
         }
     }
 
@@ -44,7 +51,7 @@ public class HttpOtpSender implements OtpSender {
         try {
             request.retrieve().toBodilessEntity();
         } catch (RestClientException exception) {
-            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "OTP delivery failed", exception);
+            throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "Le SMS n'a pas pu être envoyé. Réessayez dans un instant.", exception);
         }
     }
 }

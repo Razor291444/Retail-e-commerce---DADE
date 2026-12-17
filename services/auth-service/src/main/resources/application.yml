@@ -73,6 +73,7 @@ security:
     analyst-password: ${AUTH_SEED_ANALYST_PASSWORD:}
     logistics-email: ${AUTH_SEED_LOGISTICS_EMAIL:}
     logistics-password: ${AUTH_SEED_LOGISTICS_PASSWORD:}
+    phones: ${AUTH_SEED_PHONES:}
 outbox:
   topic: ${AUTH_EVENTS_TOPIC:auth-events}
   poll-interval-ms: ${OUTBOX_POLL_INTERVAL_MS:1000}

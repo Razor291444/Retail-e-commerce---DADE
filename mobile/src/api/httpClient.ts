@@ -49,9 +49,9 @@ export async function getAccessToken(): Promise<string | null> {
 async function refreshAccessToken(): Promise<string | null> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
-    const refreshToken = await getStoredValue("remarket.refresh_token");
-    if (!refreshToken) return null;
     try {
+      const refreshToken = await getStoredValue("remarket.refresh_token");
+      if (!refreshToken) return null;
       const response = await fetchWithTimeout(
         `${environment.gatewayUrl}${environment.authBasePath}/refresh`,
         {
@@ -138,16 +138,17 @@ export async function apiRequest<T>(
   }
 
   if (response.status === 401 && !path.includes("/auth/")) {
-    const refreshed = await refreshAccessToken();
-    if (!refreshed) {
+    const refreshed = token ? await refreshAccessToken() : null;
+    if (!refreshed && token) {
       await deleteStoredValue("remarket.access_token");
       await deleteStoredValue("remarket.refresh_token");
       await deleteStoredValue("remarket.roles");
       DeviceEventEmitter.emit("remarket:session-expired");
-      throw { status: 401, message: "Session expirée ou code invalide" } satisfies ApiErrorShape;
     }
-    headers.set("Authorization", `Bearer ${refreshed}`);
-    try {
+    // Session perdue : on réessaie sans compte, car le catalogue et le stock se lisent librement.
+    if (refreshed) headers.set("Authorization", `Bearer ${refreshed}`);
+    else headers.delete("Authorization");
+    if (refreshed || token) try {
       response = await fetchWithTimeout(targetUrl, { ...init, headers }, environment.timeoutMs);
     } catch (cause) {
       throw networkError(cause);

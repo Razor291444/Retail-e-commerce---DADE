@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Lance toute la plateforme Market. Crée les mots de passe et les clés au premier lancement.
+# Lance toute la plateforme Zando. Crée les mots de passe et les clés au premier lancement.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -12,6 +12,14 @@ if [ ! -f .env ]; then
   done < .env.example > .env
   chmod 600 .env
 fi
+
+# Réglages ajoutés depuis la création du .env : on les complète, sans toucher aux autres.
+while IFS= read -r line || [ -n "$line" ]; do
+  if [[ "$line" =~ ^([A-Z0-9_]+)= ]] && ! grep -q "^${BASH_REMATCH[1]}=" .env; then
+    if [[ "$line" == *=GENERATE ]]; then line="${line%GENERATE}$(secret)"; fi
+    echo "$line" >> .env
+  fi
+done < .env.example
 
 if [ ! -f secrets/jwt/private.pem ]; then
   echo "Création des clés qui signent les jetons de connexion"
@@ -30,9 +38,11 @@ done
 
 cat <<TXT
 
-Market est lancé.
+Zando est lancé.
   Site        http://localhost
+$(ip=$(ipconfig getifaddr en0 2>/dev/null || hostname -I 2>/dev/null | cut -d" " -f1) || true; [ -n "${ip:-}" ] && echo "  Téléphone   http://$ip (adresse du serveur à donner à l'application)")
   Grafana     http://localhost:3001
+  SMS reçus   http://localhost:8091
   Comptes     admin@  catalogue@  analyste@  logistique@  client@market.example
   Mot de passe : $(grep '^DEMO_PASSWORD=' .env | cut -d= -f2)
 

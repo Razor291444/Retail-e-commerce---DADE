@@ -13,6 +13,8 @@ import { CartScreen } from "../screens/cart/CartScreen";
 import { CheckoutScreen } from "../screens/orders/CheckoutScreen";
 import { OrdersListScreen } from "../screens/orders/OrdersListScreen";
 import { OrderTrackingScreen } from "../screens/orders/OrderTrackingScreen";
+import { ServerScreen } from "../screens/ServerScreen";
+import { environment } from "../config/environment";
 import { useAuth } from "../store/AuthContext";
 import { theme } from "../theme/tokens";
 
@@ -20,7 +22,7 @@ const Tabs = createBottomTabNavigator<MainTabsParamList>();
 const Root = createNativeStackNavigator<RootStackParamList>();
 
 function MainTabs() {
-  const { logout } = useAuth();
+  const { logout, tokenPair } = useAuth();
   const handleLogout = async () => {
     try {
       await logout();
@@ -34,20 +36,20 @@ function MainTabs() {
   return (
     <Tabs.Navigator
       sceneContainerStyle={{ backgroundColor: theme.bg }}
-      screenOptions={{
+      screenOptions={({ navigation }) => ({
         headerStyle: { backgroundColor: theme.card },
         headerTintColor: theme.ink,
         headerTitleStyle: { fontWeight: '700' },
         headerShadowVisible: false,
         headerRight: () => (
           <Pressable
-            onPress={() => void handleLogout()}
+            onPress={() => (tokenPair ? void handleLogout() : navigation.navigate("Login"))}
             accessibilityRole="button"
-            accessibilityLabel="Se déconnecter"
+            accessibilityLabel={tokenPair ? "Se déconnecter" : "Se connecter"}
             hitSlop={10}
             style={{ marginRight: 16 }}
           >
-            <Text style={{ color: theme.accent, fontWeight: "700" }}>Déconnexion</Text>
+            <Text style={{ color: theme.accent, fontWeight: "700" }}>{tokenPair ? "Déconnexion" : "Connexion"}</Text>
           </Pressable>
         ),
         tabBarActiveTintColor: theme.accent,
@@ -60,7 +62,7 @@ function MainTabs() {
           backgroundColor: theme.card,
         },
         tabBarLabelStyle: { fontSize: 10, fontWeight: '600' },
-      }}
+      })}
     >
       <Tabs.Screen name="Catalog" component={CatalogScreen} options={{ title: 'Catalogue', tabBarLabel: 'Catalogue', tabBarIcon: ({ focused }) => <Image source={require("../../assets/navigation/home.png")} style={{ width: 25, height: 25, opacity: focused ? 1 : 0.62 }} accessibilityLabel="Catalogue" /> }} />
       <Tabs.Screen name="Scan" component={QrScanScreen} options={{ title: 'Scanner', tabBarLabel: 'Scanner', tabBarIcon: ({ focused }) => <Image source={require("../../assets/navigation/qr.png")} style={{ width: 25, height: 25, opacity: focused ? 1 : 0.62 }} accessibilityLabel="Scanner QR" /> }} />
@@ -70,11 +72,12 @@ function MainTabs() {
     </Tabs.Navigator>
   );
 }
+/** On parcourt la boutique sans compte : la connexion n'est demandée qu'au moment de commander. */
 export function AppNavigator() {
-  const { tokenPair } = useAuth();
   return (
     <NavigationContainer>
       <Root.Navigator
+        initialRouteName={environment.gatewayUrl ? "MainTabs" : "Server"}
         screenOptions={{
           headerStyle: { backgroundColor: theme.card },
           headerTintColor: theme.ink,
@@ -83,16 +86,12 @@ export function AppNavigator() {
           contentStyle: { backgroundColor: theme.bg },
         }}
       >
-        {tokenPair ? (
-          <>
-            <Root.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
-            <Root.Screen name="ProductDetail" component={ProductDetailScreen} options={{ title: 'Fiche produit' }} />
-            <Root.Screen name="Checkout" component={CheckoutScreen} options={{ title: 'Confirmation' }} />
-            <Root.Screen name="OrderTracking" component={OrderTrackingScreen} options={({ route }) => ({ title: `Commande n° ${route.params.orderId}` })} />
-          </>
-        ) : (
-          <Root.Screen name="Login" component={LoginScreen} options={{ title: 'Connexion' }} />
-        )}
+        <Root.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
+        <Root.Screen name="ProductDetail" component={ProductDetailScreen} options={{ title: 'Fiche produit' }} />
+        <Root.Screen name="Checkout" component={CheckoutScreen} options={{ title: 'Confirmation' }} />
+        <Root.Screen name="OrderTracking" component={OrderTrackingScreen} options={({ route }) => ({ title: `Commande n° ${route.params.orderId}` })} />
+        <Root.Screen name="Login" component={LoginScreen} options={{ title: 'Connexion' }} />
+        <Root.Screen name="Server" component={ServerScreen} options={{ title: 'Serveur' }} />
       </Root.Navigator>
     </NavigationContainer>
   );

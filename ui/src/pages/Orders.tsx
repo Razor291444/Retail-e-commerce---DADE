@@ -19,7 +19,8 @@ const REASONS: Record<string, string> = {
   STOCK_UNAVAILABLE: "Service Stock arrêté", PAYMENT_UNAVAILABLE: "Service Paiement arrêté",
 };
 const PAGE = 20;
-const Status = ({ value }: { value: string }) => <Pill tone={STATUS[value]?.[0] ?? "mute"}>{STATUS[value]?.[1] ?? value}</Pill>;
+const label = (value: string, staff: boolean) => (staff && value === "AWAITING_PAYMENT" ? "Attend le paiement" : STATUS[value]?.[1] ?? value);
+const Status = ({ value, staff }: { value: string; staff: boolean }) => <Pill tone={STATUS[value]?.[0] ?? "mute"}>{label(value, staff)}</Pill>;
 const PRODUCTS = "query($f: ProductFilter, $l: Int, $o: Int) { products(filter: $f, limit: $l, offset: $o) { totalCount items { productId name priceCents } } }";
 const place = (items: { product_id: number; quantity: number }[], customer?: number) =>
   api<Detail>("/v1/orders", { method: "POST", body: { items, customer_id: customer }, headers: { "Idempotency-Key": crypto.randomUUID() }, timeout: 40_000 });
@@ -49,28 +50,31 @@ function Payment({ order, onDone }: { order: Detail; onDone: () => Promise<void>
   );
 }
 
-function OrderDetail({ id, onClose, onChange, canMove, canOrder, admin, onOpen }: { id: number; onClose: () => void; onChange: () => void; canMove: boolean; canOrder: boolean; admin: boolean; onOpen: (id: number) => void }) {
+function OrderDetail({ id, onClose, onChange, canMove, customer, admin, onOpen }: { id: number; onClose: () => void; onChange: () => void; canMove: boolean; customer: boolean; admin: boolean; onOpen: (id: number) => void }) {
   const { data: order, error, refresh } = useLive(() => api<Detail>(`/v1/orders/${id}`), 4000, [id]);
   const [problem, setProblem] = useState("");
   const next = order?.status === "PAID" ? "PREPARING" : order?.status === "PREPARING" ? "DELIVERED" : null;
   const advance = async () => {
     try { await api(`/v1/orders/${id}/status`, { method: "PATCH", body: { status: next } }); await refresh(); onChange(); } catch (e) { setProblem(messageOf(e)); }
   };
+  const withdraw = async () => { try { await cancel(id); } catch (e) { setProblem(messageOf(e)); } await refresh(); onChange(); };
   const again = async () => {
-    try { onOpen((await place(order!.items.map((i) => ({ product_id: i.product_id, quantity: i.quantity })), admin ? order!.customer_id : undefined)).id); onChange(); } catch (e) { setProblem(messageOf(e)); }
+    try { onOpen((await place(order!.items.map((i) => ({ product_id: i.product_id, quantity: i.quantity })))).id); onChange(); } catch (e) { setProblem(messageOf(e)); }
   };
   return (
     <Modal title={order ? `${order.reference} · ${order.customer_name}` : "Commande"} onClose={onClose} wide>
       <Note>{error || problem}</Note>
       {order && <>
-        <p className="row"><Status value={order.status} />{order.failure_reason && <span>{REASONS[order.failure_reason] ?? order.failure_reason}</span>}<span className="muted">{dateTime(order.created_at)}</span></p>
+        <p className="row"><Status value={order.status} staff={!customer} />{order.failure_reason && <span>{REASONS[order.failure_reason] ?? order.failure_reason}</span>}<span className="muted">{dateTime(order.created_at)}</span></p>
         <table><thead><tr><th>Produit</th><th className="num">Quantité</th><th className="num">Prix</th></tr></thead>
           <tbody>{order.items.map((i) => <tr key={i.product_id}><td>{i.product_name}</td><td className="num">{i.quantity}</td><td className="num">{euros(i.quantity * i.unit_price_cents)}</td></tr>)}
             <tr className="total"><td colSpan={2}>Total</td><td className="num">{euros(order.total_cents)}</td></tr></tbody></table>
-        {order.status === "AWAITING_PAYMENT" && canOrder && <Payment order={order} onDone={async () => { await refresh(); onChange(); }} />}
+        {order.status === "AWAITING_PAYMENT" && customer && <Payment order={order} onDone={async () => { await refresh(); onChange(); }} />}
+        {order.status === "AWAITING_PAYMENT" && !customer && <section className="pay" aria-label="Paiement attendu"><p><strong>Le client n'a pas encore payé.</strong><span className="muted"> Lui seul peut payer. Sans paiement{order.payment_deadline && ` avant ${new Date(order.payment_deadline).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" })}`}, la commande est annulée et le stock est rendu.</span></p>
+          {admin && <footer><button className="danger" onClick={withdraw}>Annuler la commande</button></footer>}</section>}
         {order.saga.length > 0 && <><h3>Étapes</h3><ol className="saga">{order.saga.map((s, n) => <li key={n} className={s.outcome === "OK" ? "ok" : s.outcome === "FAILED" ? "bad" : "warn"}>
           <strong>{s.step}</strong><span>{s.outcome === "OK" ? "Réussi" : s.outcome === "FAILED" ? "Échec" : "Annulé"}{s.detail && ` : ${REASONS[s.detail] ?? s.detail}`}</span></li>)}</ol></>}
-        {canOrder && ["PAYMENT_FAILED", "CANCELLED"].includes(order.status) && <footer><button className="primary" onClick={again}>Commander à nouveau</button></footer>}
+        {customer && ["PAYMENT_FAILED", "CANCELLED"].includes(order.status) && <footer><button className="primary" onClick={again}>Commander à nouveau</button></footer>}
         {canMove && next && <footer><button className="primary" onClick={advance}>{next === "PREPARING" ? "Mettre en préparation" : "Marquer comme livrée"}</button></footer>}
       </>}
     </Modal>
@@ -132,9 +136,9 @@ function useSimulation(onOrder: () => void) {
         const picked = [...pool].sort(() => Math.random() - 0.5).slice(0, 1 + Math.floor(Math.random() * 4));
         const items = picked.map((p) => ({ product_id: p.productId, quantity: n % 12 === 0 ? 25 : 1 + Math.floor(Math.random() * 3) }));
         try {
-          const order = await place(items, 1 + Math.floor(Math.random() * 5000));
-          if (n % 10 === 5) { await cancel(order.id); setResult((r) => ({ ...r, cancelled: r.cancelled + 1 })); }       // le client change d'avis
-          else { await pay(order.id, n % 10 === 8 ? "refused" : "accepted"); setResult((r) => ({ ...r, paid: r.paid + 1 })); }
+          const outcome = n % 10 === 5 ? "cancelled" : n % 10 === 8 ? "refused" : "accepted";      // le serveur joue le client
+          await api("/v1/orders/simulation", { method: "POST", body: { items, customer_id: 1 + Math.floor(Math.random() * 5000), outcome }, timeout: 40_000 });
+          setResult((r) => (outcome === "cancelled" ? { ...r, cancelled: r.cancelled + 1 } : { ...r, paid: r.paid + 1 }));
         } catch { setResult((r) => ({ ...r, refused: r.refused + 1 })); }
         callback.current();
         await new Promise((done) => setTimeout(done, 700));
@@ -160,7 +164,7 @@ export function Orders({ can, roles }: PageProps) {
       {opened.map((b) => <Note key={b.dependency} tone={b.state === "OUVERT" ? "bad" : "warn"}>{b.state === "OUVERT" ? `Le service ${NAMES[b.dependency] ?? b.dependency} ne répond plus : les commandes sont refusées tout de suite, sans attendre.` : `Le service ${NAMES[b.dependency] ?? b.dependency} est en test avant de reprendre.`}</Note>)}
       <div className="toolbar">
         <input type="search" value={text} onChange={(e) => { setText(e.target.value); setOffset(0); }} placeholder={customer ? "Numéro de commande" : "Client ou CMD-000042"} aria-label="Rechercher une commande" />
-        <select value={status} onChange={(e) => { setStatus(e.target.value); setOffset(0); }} aria-label="Statut"><option value="">Tous les statuts</option>{Object.entries(STATUS).map(([k, [, label]]) => <option key={k} value={k}>{label}</option>)}</select>
+        <select value={status} onChange={(e) => { setStatus(e.target.value); setOffset(0); }} aria-label="Statut"><option value="">Tous les statuts</option>{Object.keys(STATUS).map((k) => <option key={k} value={k}>{label(k, !customer)}</option>)}</select>
         <span className="grow" />
         {can("admin") && <button onClick={simulation.toggle}>{simulation.running ? `Arrêter (${simulation.result.paid} payées, ${simulation.result.refused} refusées, ${simulation.result.cancelled} annulées)` : "Simuler des ventes"}</button>}
         {can("admin", "customer") && <button className="primary" onClick={() => setCreating(true)}>Nouvelle commande</button>}
@@ -169,12 +173,12 @@ export function Orders({ can, roles }: PageProps) {
       <Card>
         <div className="scroll"><table className="click">
           <thead><tr><th>Référence</th><th>Client</th><th className="num">Articles</th><th className="num">Montant</th><th>Date</th><th>Statut</th></tr></thead>
-          <tbody>{list.data?.items.map((o) => <tr key={o.id} onClick={() => setOpen(o.id)}><td><button className="link mono" onClick={() => setOpen(o.id)}>{o.reference}</button></td><td>{o.customer_name ?? "–"}</td><td className="num">{number(o.items_count)}</td><td className="num">{euros(o.total_cents)}</td><td>{dateTime(o.created_at)}</td><td><Status value={o.status} /></td></tr>)}</tbody>
+          <tbody>{list.data?.items.map((o) => <tr key={o.id} onClick={() => setOpen(o.id)}><td><button className="link mono" onClick={() => setOpen(o.id)}>{o.reference}</button></td><td>{o.customer_name ?? "–"}</td><td className="num">{number(o.items_count)}</td><td className="num">{euros(o.total_cents)}</td><td>{dateTime(o.created_at)}</td><td><Status value={o.status} staff={!customer} /></td></tr>)}</tbody>
         </table></div>
         {list.data?.items.length === 0 && <Empty>Aucune commande.</Empty>}
         <Pager offset={offset} limit={PAGE} total={list.data?.total ?? 0} onChange={setOffset} />
       </Card>
-      {open !== null && <OrderDetail id={open} onClose={() => setOpen(null)} onChange={list.refresh} canMove={can("admin", "logistics")} canOrder={can("admin", "customer")} admin={can("admin")} onOpen={setOpen} />}
+      {open !== null && <OrderDetail id={open} onClose={() => setOpen(null)} onChange={list.refresh} canMove={can("admin", "logistics")} customer={can("customer")} admin={can("admin")} onOpen={setOpen} />}
       {creating && <NewOrder admin={can("admin")} onClose={() => setCreating(false)} onDone={(id) => { setCreating(false); setOpen(id); void list.refresh(); }} />}
     </>
   );

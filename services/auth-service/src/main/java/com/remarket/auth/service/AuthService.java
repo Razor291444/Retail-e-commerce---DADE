@@ -19,6 +19,7 @@ import com.remarket.auth.api.AuthDtos.TokenResponse;
 import com.remarket.auth.api.AuthDtos.UserView;
 import com.remarket.auth.security.JwtService;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -29,6 +30,7 @@ import com.remarket.auth.api.TooManyOtpAttemptsException;
 @Service
 public class AuthService {
     private static final String INVALID_CREDENTIALS = "Session expirée, reconnectez-vous.";
+    private static final int OTP_MAX_REQUESTS = 5;      // par numéro et par quart d'heure : un SMS coûte de l'argent
     private final JdbcTemplate jdbc;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
@@ -127,6 +129,13 @@ public class AuthService {
                 "SELECT id FROM auth.users WHERE phone_number = ? AND is_active = TRUE",
                 (result, row) -> result.getObject("id", UUID.class), phoneNumber);
         if (!users.isEmpty()) {
+            Integer recent = jdbc.queryForObject(
+                    "SELECT count(*) FROM auth.otp_codes WHERE phone_number = ? "
+                            + "AND created_at > now() - interval '15 minutes'", Integer.class, phoneNumber);
+            if (recent != null && recent >= OTP_MAX_REQUESTS) {
+                throw new ApiException(HttpStatus.TOO_MANY_REQUESTS,
+                        "Trop de codes demandés. Réessayez dans quelques minutes.");
+            }
             String code = String.format("%06d", secureRandom.nextInt(1_000_000));
             jdbc.update(
                     "INSERT INTO auth.otp_codes (id, phone_number, code_hash, expires_at) "
@@ -196,7 +205,7 @@ public class AuthService {
 
     public List<UserView> listUsers() {
         return jdbc.query(
-                "SELECT u.id, u.email, u.is_active, "
+                "SELECT u.id, u.email, u.is_active, u.phone_number, "
                         + "COALESCE(array_agg(r.name) FILTER (WHERE r.name IS NOT NULL), '{}') AS roles "
                         + "FROM auth.users u LEFT JOIN auth.user_roles ur ON ur.user_id = u.id "
                         + "LEFT JOIN auth.roles r ON r.id = ur.role_id "
@@ -205,11 +214,12 @@ public class AuthService {
                         result.getObject("id", UUID.class),
                         result.getString("email"),
                         result.getBoolean("is_active"),
-                        List.of((String[]) result.getArray("roles").getArray())));
+                        List.of((String[]) result.getArray("roles").getArray()),
+                        result.getString("phone_number")));
     }
 
     @Transactional
-    public UserView createUser(String email, String password, String roleName, UUID adminId) {
+    public UserView createUser(String email, String password, String roleName, String phoneNumber, UUID adminId) {
         long roleId = roleId(roleName);
         UUID userId = UUID.randomUUID();
         String normalizedEmail = email.toLowerCase(java.util.Locale.ROOT);
@@ -220,8 +230,11 @@ public class AuthService {
             throw new ApiException(HttpStatus.CONFLICT, "Un compte existe déjà avec cet email.");
         }
         jdbc.update("INSERT INTO auth.user_roles (user_id, role_id) VALUES (?, ?)", userId, roleId);
+        if (phoneNumber != null) {
+            savePhoneNumber(userId, phoneNumber);
+        }
         recordAudit("user_created", adminId, "/v1/admin/users", 201);
-        return new UserView(userId, normalizedEmail, true, List.of(roleName));
+        return new UserView(userId, normalizedEmail, true, List.of(roleName), phoneNumber);
     }
 
     /** Donne un seul rôle à l'utilisateur. Ses sessions sont fermées : l'ancien rôle ne survit pas au refresh. */
@@ -243,6 +256,22 @@ public class AuthService {
         recordAudit(active ? "user_enabled" : "user_disabled", adminId, "/v1/admin/users/{id}", 204);
     }
 
+    /** Numéro utilisé pour la connexion par SMS. Vide : la connexion par SMS est désactivée pour ce compte. */
+    @Transactional
+    public void setPhoneNumber(UUID userId, String phoneNumber, UUID adminId) {
+        requireUser(userId);
+        savePhoneNumber(userId, phoneNumber.isEmpty() ? null : phoneNumber);
+        recordAudit("phone_changed", adminId, "/v1/admin/users/{id}", 204);
+    }
+
+    private void savePhoneNumber(UUID userId, String phoneNumber) {
+        try {
+            jdbc.update("UPDATE auth.users SET phone_number = ? WHERE id = ?", phoneNumber, userId);
+        } catch (DuplicateKeyException exception) {
+            throw new ApiException(HttpStatus.CONFLICT, "Un autre compte utilise déjà ce numéro.", exception);
+        }
+    }
+
     private long roleId(String roleName) {
         return jdbc.query("SELECT id FROM auth.roles WHERE name = ?",
                         (result, row) -> result.getLong("id"), roleName.toLowerCase(java.util.Locale.ROOT))
@@ -255,6 +284,10 @@ public class AuthService {
         if (userId.equals(adminId)) {
             throw new ApiException(HttpStatus.CONFLICT, "Vous ne pouvez pas modifier votre propre accès.");
         }
+        requireUser(userId);
+    }
+
+    private void requireUser(UUID userId) {
         Integer count = jdbc.queryForObject("SELECT count(*) FROM auth.users WHERE id = ?", Integer.class, userId);
         if (count == null || count == 0) {
             throw new ApiException(HttpStatus.NOT_FOUND, "Utilisateur introuvable.");
@@ -290,7 +323,8 @@ public class AuthService {
                 refreshToken,
                 "Bearer",
                 List.copyOf(roles),
-                accessTokenMinutes * 60);
+                accessTokenMinutes * 60,
+                jdbc.queryForObject("SELECT email FROM auth.users WHERE id = ?", String.class, userId));
     }
 
     private String randomToken() {

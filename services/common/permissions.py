@@ -18,35 +18,38 @@ class Rule:
     roles: frozenset[str]
     access: str        # L = lecture, E = écriture
     label: str
+    public: bool = False        # vrai : accepté aussi sans connexion (parcourir la boutique)
 
     @property
     def pattern(self) -> re.Pattern[str]:
         return re.compile("^" + re.sub(r"\{[^}]+\}", "[^/]+", self.path) + "$")
 
 
-def _rule(method: str, path: str, roles: set[str], access: str, label: str) -> Rule:
-    return Rule(method, path, frozenset(roles), access, label)
+def _rule(method: str, path: str, roles: set[str], access: str, label: str, public: bool = False) -> Rule:
+    return Rule(method, path, frozenset(roles), access, label, public)
 
 
 RULES: tuple[Rule, ...] = (
     _rule("GET", "/v1/orders", {ADMIN, ANALYST, LOGISTICS, SERVICE, CUSTOMER}, "L", "Lire les commandes"),
     _rule("POST", "/v1/orders", {ADMIN, SERVICE, CUSTOMER}, "E", "Créer une commande"),
     _rule("GET", "/v1/orders/{id}", {ADMIN, ANALYST, LOGISTICS, SERVICE, CUSTOMER}, "L", "Lire une commande"),
-    _rule("POST", "/v1/orders/{id}/payment", {ADMIN, SERVICE, CUSTOMER}, "E", "Payer une commande"),
+    _rule("POST", "/v1/orders/{id}/payment", {SERVICE, CUSTOMER}, "E", "Payer sa commande"),
     _rule("POST", "/v1/orders/{id}/cancel", {ADMIN, SERVICE, CUSTOMER}, "E", "Annuler une commande non payée"),
+    _rule("POST", "/v1/orders/simulation", {ADMIN}, "E", "Simuler une vente"),
     _rule("PATCH", "/v1/orders/{id}/status", {ADMIN, LOGISTICS}, "E", "Faire avancer une commande"),
     _rule("GET", "/v1/customers", {ADMIN}, "L", "Chercher un client"),
-    _rule("POST", "/v1/graphql", set(ANY_ROLE), "L", "Lire le catalogue (GraphQL)"),
+    _rule("POST", "/v1/graphql", set(ANY_ROLE), "L", "Lire le catalogue (aussi sans connexion)", public=True),
     _rule("GET", "/v1/inventory", {ADMIN, CATALOG, ANALYST, LOGISTICS, SERVICE}, "L", "Lire les stocks"),
+    _rule("GET", "/v1/inventory/products", {ADMIN, CATALOG, ANALYST, LOGISTICS}, "L", "Stock par produit, entrepôt par entrepôt"),
     _rule("GET", "/v1/inventory/summary", {ADMIN, CATALOG, ANALYST, LOGISTICS}, "L", "Taux de rupture"),
-    _rule("GET", "/v1/inventory/availability", set(ANY_ROLE), "L", "Disponibilité d'un produit"),
+    _rule("GET", "/v1/inventory/availability", set(ANY_ROLE), "L", "Disponibilité d'un produit (aussi sans connexion)", public=True),
     _rule("GET", "/v1/inventory/{id}", {ADMIN, CATALOG, ANALYST, LOGISTICS, SERVICE}, "L", "Stock d'un produit"),
     _rule("PUT", "/v1/inventory/{id}", {ADMIN, LOGISTICS, SERVICE}, "E", "Modifier un stock"),
     _rule("POST", "/v1/inventory/{id}/restock", {ADMIN, LOGISTICS}, "E", "Réapprovisionner un produit"),
     _rule("POST", "/v1/inventory/reservations", {ADMIN, SERVICE}, "E", "Réserver du stock"),
     _rule("POST", "/v1/inventory/reservations/{id}/confirm", {ADMIN, SERVICE}, "E", "Confirmer une réservation"),
     _rule("POST", "/v1/inventory/reservations/{id}/release", {ADMIN, SERVICE}, "E", "Rendre le stock réservé"),
-    _rule("GET", "/v1/warehouses", {ADMIN, ANALYST, LOGISTICS}, "L", "Lire les entrepôts"),
+    _rule("GET", "/v1/warehouses", {ADMIN, CATALOG, ANALYST, LOGISTICS}, "L", "Lire les entrepôts"),
     _rule("PUT", "/v1/warehouses/{id}", {ADMIN, LOGISTICS}, "E", "Modifier un entrepôt"),
     _rule("POST", "/v1/payments", {ADMIN, SERVICE}, "E", "Encaisser un paiement"),
     _rule("GET", "/v1/payments/{id}", {ADMIN, ANALYST, SERVICE}, "L", "Lire un paiement"),
@@ -59,13 +62,12 @@ RULES: tuple[Rule, ...] = (
     _rule("GET", "/v1/lake", {ADMIN, ANALYST, LOGISTICS}, "L", "Catalogue et qualité du Data Lake"),
     _rule("POST", "/v1/lake/runs", {ADMIN}, "E", "Lancer un traitement batch"),
     _rule("GET", "/v1/platform/health", {ADMIN, ANALYST}, "L", "Santé des services"),
-    _rule("GET", "/v1/platform/logs", {ADMIN, ANALYST}, "L", "Journaux des services"),
     _rule("GET", "/v1/access/matrix", {ADMIN}, "L", "Lire la matrice des droits"),
-    _rule("POST", "/v1/clickstream-events", set(ANY_ROLE), "E", "Envoyer un événement de navigation"),
+    _rule("POST", "/v1/clickstream-events", set(ANY_ROLE), "E", "Envoyer un événement de navigation (aussi sans connexion)", public=True),
     _rule("POST", "/v1/auth/logout", set(ANY_ROLE), "E", "Se déconnecter"),
     _rule("GET", "/v1/admin/users", {ADMIN}, "L", "Lire les utilisateurs"),
     _rule("POST", "/v1/admin/users", {ADMIN}, "E", "Créer un utilisateur"),
-    _rule("PATCH", "/v1/admin/users/{id}", {ADMIN}, "E", "Activer ou bloquer un utilisateur"),
+    _rule("PATCH", "/v1/admin/users/{id}", {ADMIN}, "E", "Bloquer un utilisateur ou changer son téléphone"),
     _rule("POST", "/v1/admin/roles", {ADMIN}, "E", "Donner un rôle"),
 )
 _COMPILED = tuple((rule, rule.pattern) for rule in RULES)

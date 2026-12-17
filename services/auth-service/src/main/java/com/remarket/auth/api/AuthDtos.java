@@ -10,6 +10,8 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
 public final class AuthDtos {
+    private static final String PHONE = "^\\+[1-9][0-9]{7,14}$";
+
     private AuthDtos() {
     }
 
@@ -22,11 +24,11 @@ public final class AuthDtos {
     }
 
     public record OtpRequest(
-            @NotBlank @Pattern(regexp = "^\\+[1-9][0-9]{7,14}$") String phone_number) {
+            @NotBlank @Pattern(regexp = PHONE) String phone_number) {
     }
 
     public record OtpVerifyRequest(
-            @NotBlank @Pattern(regexp = "^\\+[1-9][0-9]{7,14}$") String phone_number,
+            @NotBlank @Pattern(regexp = PHONE) String phone_number,
             @NotBlank @Pattern(regexp = "^[0-9]{6}$") String code) {
     }
 
@@ -35,13 +37,14 @@ public final class AuthDtos {
             String refresh_token,
             String token_type,
             List<String> roles,
-            long expires_in) {
+            long expires_in,
+            String email) {
     }
 
     public record OtpAccepted(String status) {
     }
 
-    public record UserView(UUID id, String email, boolean is_active, List<String> roles) {
+    public record UserView(UUID id, String email, boolean is_active, List<String> roles, String phone_number) {
     }
 
     public record AssignRoleRequest(@NotNull UUID user_id, @NotBlank String role) {
@@ -50,9 +53,11 @@ public final class AuthDtos {
     public record CreateUserRequest(
             @NotBlank @Email @Size(max = 320) String email,
             @NotBlank @Size(min = 12, max = 72) String password,
-            @NotBlank String role) {
+            @NotBlank String role,
+            @Pattern(regexp = PHONE) String phone_number) {
     }
 
-    public record UpdateUserRequest(@NotNull Boolean is_active) {
+    /** Seuls les champs envoyés changent. Un numéro vide retire le téléphone. */
+    public record UpdateUserRequest(Boolean is_active, @Pattern(regexp = "^$|" + PHONE) String phone_number) {
     }
 }

@@ -1,7 +1,7 @@
 // Seul fichier qui parle au serveur : jeton, renouvellement de session et messages d'erreur.
 export type Role = "admin" | "catalog_manager" | "analyst" | "logistics" | "service_account" | "customer";
 export interface Session { email: string; roles: Role[] }
-interface Tokens { access_token: string; refresh_token: string; roles: Role[] }
+interface Tokens { email?: string; access_token: string; refresh_token: string; roles: Role[] }
 
 const STORAGE = "market.session";
 let accessToken = "";
@@ -47,6 +47,21 @@ export async function login(email: string, password: string): Promise<Session> {
   const tokens = await read<Tokens>(await send("/v1/auth/login", json("POST", { email, password }), 10_000));
   store(email, tokens);
   return { email, roles: tokens.roles };
+}
+
+/** « 06 12 34 56 78 » devient « +33612345678 ». Vide si le numéro n'est pas valide. */
+export function internationalPhone(text: string): string {
+  const digits = text.replace(/[\s.()-]/g, "").replace(/^00/, "+").replace(/^0(?=\d{9}$)/, "+33").replace(/^\+330/, "+33");
+  return /^\+[1-9]\d{7,14}$/.test(digits) ? digits : "";
+}
+
+export const requestCode = async (phone: string): Promise<void> =>
+  read(await send("/v1/auth/otp/request", json("POST", { phone_number: phone }), 15_000));
+
+export async function loginWithCode(phone: string, code: string): Promise<Session> {
+  const tokens = await read<Tokens>(await send("/v1/auth/otp/verify", json("POST", { phone_number: phone, code }), 10_000));
+  store(tokens.email ?? phone, tokens);
+  return { email: tokens.email ?? phone, roles: tokens.roles };
 }
 
 export async function logout(): Promise<void> {

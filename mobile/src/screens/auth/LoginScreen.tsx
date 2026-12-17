@@ -1,10 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Image,
+  Pressable,
   SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
   View,
 } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '../../navigation/types';
+import { internationalPhone } from '../../utils/phone';
 import { apiRequest } from '../../api/httpClient';
 import { useAuth } from '../../store/AuthContext';
 import type { RbacRole, TokenPair } from '../../types/models';
@@ -31,81 +38,120 @@ function toTokenPair(response: AuthResponse): TokenPair {
   };
 }
 
+const RESEND_SECONDS = 30;
+
+/** Deux façons de se connecter : le mot de passe, ou un code reçu par SMS. Ensuite, on revient où on était. */
 export const LoginScreen: React.FC = () => {
   const { login } = useAuth();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const [way, setWay] = useState<'email' | 'sms'>('email');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [phone, setPhone] = useState('');
+  const [sentTo, setSentTo] = useState('');
+  const [code, setCode] = useState('');
+  const [wait, setWait] = useState(0);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const handlePasswordLogin = async () => {
+  useEffect(() => {
+    if (!wait) return;
+    const timer = setTimeout(() => setWait(wait - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [wait]);
+
+  const run = async (work: () => Promise<void>) => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await apiRequest<AuthResponse>('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
-      await login(toTokenPair(res));
+      await work();
     } catch (err: any) {
-      setErrorMsg(
-        err?.status === 401
-          ? 'Email ou mot de passe incorrect.'
-          : err?.status === 429
-          ? 'Trop de tentatives. Patientez avant de réessayer.'
-          : err?.message || 'Service Authentification inaccessible.'
-      );
+      setErrorMsg(err?.message || 'Le service de connexion ne répond pas.');
     } finally {
       setLoading(false);
     }
   };
 
+  const open = async (path: string, body: Record<string, string>) => {
+    await login(toTokenPair(await apiRequest<AuthResponse>(path, { method: 'POST', body: JSON.stringify(body) })));
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.replace('MainTabs');
+  };
+
+  const sendCode = () => run(async () => {
+    const number = internationalPhone(phone);
+    if (!number) throw new Error('Ce numéro n’est pas valide. Exemple : 06 12 34 56 78');
+    await apiRequest('/auth/otp/request', { method: 'POST', body: JSON.stringify({ phone_number: number }) });
+    setSentTo(number);
+    setCode('');
+    setWait(RESEND_SECONDS);
+  });
+
+  const choose = (next: 'email' | 'sms') => {
+    setWay(next);
+    setErrorMsg(null);
+  };
+
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <Text style={styles.brand}>Market</Text>
-        <Text style={styles.badge}>Espace client</Text>
-      </View>
-
-      <View style={styles.card}>
-        {errorMsg && (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorText}>{errorMsg}</Text>
-          </View>
-        )}
-
-        <View style={styles.formFields}>
-          <Text style={{ color: theme.muted, fontSize: 12 }}><Text style={{ color: theme.bad }}>*</Text> Champ obligatoire</Text>
-          <TextField label="Email" required autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} />
-          <TextField label="Mot de passe" required secureTextEntry revealable value={password} onChangeText={setPassword} />
-          <Button label="Se connecter" loading={loading} disabled={!email.trim() || !password} onPress={handlePasswordLogin} style={styles.action} />
+      <ScrollView keyboardShouldPersistTaps="handled">
+        <View style={styles.header}>
+          <Image source={require('../../../assets/logo.png')} style={styles.logo} accessibilityLabel="Logo Zando" />
+          <Text style={styles.brand}>Zando</Text>
         </View>
-      </View>
+
+        <View style={styles.card}>
+          <View style={styles.tabs} accessibilityRole="tablist">
+            {([['email', 'Email'], ['sms', 'Code par SMS']] as const).map(([id, label]) => (
+              <Pressable key={id} onPress={() => choose(id)} accessibilityRole="tab" accessibilityState={{ selected: way === id }} style={[styles.tab, way === id && styles.tabOn]}>
+                <Text style={[styles.tabText, way === id && styles.tabTextOn]}>{label}</Text>
+              </Pressable>
+            ))}
+          </View>
+
+          {errorMsg && (
+            <View style={styles.errorBox} accessibilityRole="alert">
+              <Text style={styles.errorText}>{errorMsg}</Text>
+            </View>
+          )}
+
+          {way === 'email' ? (
+            <View style={styles.formFields}>
+              <TextField label="Email" required autoCapitalize="none" keyboardType="email-address" autoComplete="email" value={email} onChangeText={setEmail} />
+              <TextField label="Mot de passe" required secureTextEntry revealable value={password} onChangeText={setPassword} />
+              <Button label="Se connecter" loading={loading} disabled={!email.trim() || !password} onPress={() => void run(() => open('/auth/login', { email: email.trim().toLowerCase(), password }))} style={styles.action} />
+            </View>
+          ) : !sentTo ? (
+            <View style={styles.formFields}>
+              <TextField label="Numéro de téléphone" required keyboardType="phone-pad" autoComplete="tel" placeholder="06 12 34 56 78" hint="Le numéro enregistré sur votre compte." value={phone} onChangeText={setPhone} />
+              <Button label="Recevoir un code" loading={loading} disabled={!phone.trim()} onPress={() => void sendCode()} style={styles.action} />
+            </View>
+          ) : (
+            <View style={styles.formFields}>
+              <Text style={styles.muted}>Si le {sentTo} est enregistré sur un compte, un code vient de lui être envoyé. Il est valable 5 minutes.</Text>
+              <TextField label="Code reçu" required keyboardType="number-pad" autoComplete="sms-otp" textContentType="oneTimeCode" value={code} onChangeText={(text) => setCode(text.replace(/\D/g, '').slice(0, 6))} />
+              <Button label="Se connecter" loading={loading} disabled={code.length !== 6} onPress={() => void run(() => open('/auth/otp/verify', { phone_number: sentTo, code }))} style={styles.action} />
+              <Button label={wait ? `Renvoyer dans ${wait} s` : 'Renvoyer le code'} variant="quiet" disabled={loading || wait > 0} onPress={() => void sendCode()} />
+              <Button label="Changer de numéro" variant="quiet" disabled={loading} onPress={() => { setSentTo(''); setErrorMsg(null); }} />
+            </View>
+          )}
+        </View>
+      </ScrollView>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.bg },
-  header: {
-    backgroundColor: theme.headerDark,
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  brand: { color: theme.card, fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
-  badge: {
-    color: theme.accent,
-    backgroundColor: theme.accentSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    fontSize: 11,
-    fontWeight: '600',
-    overflow: 'hidden',
-  },
+  header: { alignItems: 'center', paddingTop: 28, gap: 6 },
+  logo: { width: 72, height: 72 },
+  brand: { color: theme.accent, fontSize: 26, fontWeight: '800', letterSpacing: -0.5 },
+  tabs: { flexDirection: 'row', backgroundColor: theme.greyBg, borderRadius: theme.radius.md, padding: 4, marginBottom: 18 },
+  tab: { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: theme.radius.sm },
+  tabOn: { backgroundColor: theme.card },
+  tabText: { color: theme.muted, fontWeight: '600' },
+  tabTextOn: { color: theme.ink },
+  muted: { color: theme.muted, lineHeight: 20 },
   card: {
     marginHorizontal: 16,
     marginTop: 28,

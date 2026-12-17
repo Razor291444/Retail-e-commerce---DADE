@@ -59,7 +59,7 @@ async def lifespan(_: FastAPI):
     pool.close()
 
 
-app = FastAPI(title="Market - Commandes", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Zando - Commandes", version="1.0.0", lifespan=lifespan)
 configure_observability(app, "order-service")
 install_error_handlers(app)
 
@@ -85,6 +85,11 @@ class OrderRequest(BaseModel):
 class PaymentRequest(BaseModel):
     """Aucune donnée bancaire : le paiement est simulé avec une carte de test."""
     test_card: Literal["accepted", "refused"] = "accepted"
+
+
+class SimulationRequest(OrderRequest):
+    customer_id: int = Field(gt=0)
+    outcome: Literal["accepted", "refused", "cancelled"] = "accepted"
 
 
 class StatusRequest(BaseModel):
@@ -140,6 +145,24 @@ async def create_order(body: OrderRequest, response: Response, idempotency_key: 
         response.status_code = 200      # même clé : on rend la commande déjà créée
     else:
         await saga.reserve(order_id, request_id)
+    return visible(await asyncio.to_thread(repository.get, order_id), claims)
+
+
+@app.post("/v1/orders/simulation")
+async def simulate_order(body: SimulationRequest, claims: dict = allow("POST", "/v1/orders/simulation")):
+    """Joue un client du début à la fin, pour la démonstration : un administrateur ne paie jamais une vraie commande."""
+    request_id, key = current_request_id(), uuid.uuid4()
+    items = [item.model_dump() for item in body.items]
+    lines = await saga.price_lines(items, request_id)
+    order_id, _ = await asyncio.to_thread(repository.create, uuid.UUID(claims["sub"]), body.customer_id, key,
+                                          repository.request_hash(items, body.customer_id), lines, request_id)
+    if order_id is None:
+        raise HTTPException(404, {"code": "CUSTOMER_NOT_FOUND", "message": "Client inconnu."})
+    await saga.reserve(order_id, request_id)
+    if body.outcome == "cancelled":
+        await saga.cancel(order_id, "CUSTOMER_CANCELLED", request_id)
+    else:
+        await saga.pay(order_id, body.outcome, request_id)
     return visible(await asyncio.to_thread(repository.get, order_id), claims)
 
 

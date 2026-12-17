@@ -1,9 +1,9 @@
 apiVersion: 1
 
 providers:
-  - name: Market
+  - name: Zando
     orgId: 1
-    folder: Market
+    folder: Zando
     type: file
     disableDeletion: false
     editable: true

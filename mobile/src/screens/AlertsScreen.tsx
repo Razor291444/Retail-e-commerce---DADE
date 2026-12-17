@@ -1,6 +1,10 @@
 import React, { useCallback, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useFocusEffect } from "@react-navigation/native";
+import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import type { MainTabsParamList, RootStackParamList } from "../navigation/types";
+import { useAuth } from "../store/AuthContext";
 import { apiRequest } from "../api/httpClient";
 import { Card } from "../components/common/Card";
 import { EmptyState, ErrorState, LoadingState } from "../components/common/States";
@@ -25,7 +29,10 @@ const SOURCES: Record<string, string> = {
 };
 
 /** Un client voit ses propres alertes, l'équipe voit toutes celles de l'entreprise : le serveur fait le tri. */
-export function AlertsScreen() {
+type Props = BottomTabScreenProps<MainTabsParamList, "Alerts">;
+
+export function AlertsScreen({ navigation }: Props) {
+  const { tokenPair } = useAuth();
   const [alerts, setAlerts] = useState<MobileAlert[] | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -43,10 +50,11 @@ export function AlertsScreen() {
 
   useFocusEffect(
     useCallback(() => {
+      if (!tokenPair) { setAlerts(null); setError(null); return; }
       void load();
       const timer = setInterval(() => void load(), 10_000);
       return () => clearInterval(timer);
-    }, [load]),
+    }, [load, tokenPair]),
   );
 
   return (
@@ -55,8 +63,10 @@ export function AlertsScreen() {
       contentContainerStyle={styles.content}
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); void load(); }} tintColor={theme.accent} />}
     >
+      {!tokenPair ? <ErrorState error={{ status: 401, message: "" }} messageOverride="Connectez-vous pour voir vos alertes."
+        onLogin={() => navigation.getParent<NativeStackNavigationProp<RootStackParamList>>()?.navigate("Login")} /> : null}
       {error ? <ErrorState error={error} onRetry={() => void load()} /> : null}
-      {!alerts && !error ? <LoadingState label="Chargement des alertes…" /> : null}
+      {tokenPair && !alerts && !error ? <LoadingState label="Chargement des alertes…" /> : null}
       {alerts?.length === 0 ? <EmptyState title="Aucune alerte en cours" action="Actualiser" onAction={() => void load()} /> : null}
       {alerts?.map((alert) => (
         <Card key={alert.id}>

@@ -22,6 +22,11 @@ const mockCart = {
   }],
   totalCents: 1000,
   clear: jest.fn(),
+  pending: null as { id: number; signature: string } | null,
+  unchanged: false,
+  setPending: jest.fn(),
+  settle: jest.fn(),
+  put: jest.fn(),
   setQuantity: jest.fn(),
 };
 const mockNavigate = jest.fn();
@@ -37,7 +42,10 @@ jest.mock("expo-camera", () => ({
   CameraView: () => null,
   useCameraPermissions: () => [{ granted: false }, jest.fn()],
 }));
-jest.mock("../src/store/CartContext", () => ({ useCart: () => mockCart }));
+jest.mock("../src/store/CartContext", () => ({
+  ...jest.requireActual("../src/store/CartContext"),
+  useCart: () => mockCart,
+}));
 jest.mock("../src/store/AuthContext", () => ({
   useAuth: () => ({
     tokenPair: {
@@ -56,6 +64,8 @@ jest.mock("@react-navigation/native", () => ({
 describe("active mobile checkout flow", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCart.pending = null;
+    mockCart.unchanged = false;
   });
 
   it("only starts checkout from the mounted cart and sends the clickstream event", async () => {
@@ -83,15 +93,51 @@ describe("active mobile checkout flow", () => {
     expect(clearOrderIdempotencyKey).not.toHaveBeenCalled();
   });
 
-  it("clears the cart and opens the payment step once the stock is reserved", async () => {
+  it("keeps the cart full until the payment and opens the payment step", async () => {
     (apiRequest as jest.Mock).mockResolvedValue({ id: 22, status: "AWAITING_PAYMENT" });
     const screen = render(<CheckoutScreen />);
 
     fireEvent.press(screen.getByText("Confirmer la commande"));
 
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("OrderTracking", { orderId: 22 }));
-    expect(mockCart.clear).toHaveBeenCalledTimes(1);
+    expect(mockCart.clear).not.toHaveBeenCalled();
+    expect(mockCart.setPending).toHaveBeenCalledWith({ id: 22, signature: "7x2" });
     expect(clearOrderIdempotencyKey).toHaveBeenCalledWith(201);
+  });
+
+  it("opens the waiting order again when the cart has not changed", async () => {
+    mockCart.pending = { id: 22, signature: "7x2" };
+    mockCart.unchanged = true;
+    (apiRequest as jest.Mock).mockResolvedValue({ status: "AWAITING_PAYMENT", items: [] });
+    const screen = render(<CheckoutScreen />);
+
+    fireEvent.press(screen.getByText("Confirmer la commande"));
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("OrderTracking", { orderId: 22 }));
+    expect(apiRequest).toHaveBeenCalledTimes(1);      // aucune deuxième commande
+  });
+
+  it("cancels the waiting order before creating another one when the cart has changed", async () => {
+    mockCart.pending = { id: 22, signature: "7x1" };
+    (apiRequest as jest.Mock)
+      .mockResolvedValueOnce({ status: "AWAITING_PAYMENT", items: [] })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ id: 23, status: "AWAITING_PAYMENT" });
+    const screen = render(<CheckoutScreen />);
+
+    fireEvent.press(screen.getByText("Confirmer la commande"));
+
+    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("OrderTracking", { orderId: 23 }));
+    expect((apiRequest as jest.Mock).mock.calls[1]).toEqual(["/orders/22/cancel", { method: "POST" }]);
+  });
+
+  it("removes the paid items from the cart once the order is paid", async () => {
+    mockCart.pending = { id: 26, signature: "7x2" };
+    const items = [{ product_id: 7, product_name: "Produit", quantity: 2, unit_price_cents: 500 }];
+    (apiRequest as jest.Mock).mockResolvedValue({ id: 26, status: "PAID", total_cents: 1000, created_at: "2026-02-01T10:00:00Z", items });
+    render(<OrderTrackingScreen navigation={{ navigate: mockNavigate } as never} route={{ params: { orderId: 26 } } as never} />);
+
+    await waitFor(() => expect(mockCart.settle).toHaveBeenCalledWith(items));
   });
 
   it("keeps the cart when there is not enough stock", async () => {

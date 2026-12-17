@@ -10,6 +10,7 @@ export type MainTabsParamList = {
 export type RootStackParamList = {
   MainTabs: NavigatorScreenParams<MainTabsParamList> | undefined;
   Login: undefined;
+  Server: undefined;
   ProductDetail: { productId: number };
   Checkout: undefined;
   OrderTracking: { orderId: number };

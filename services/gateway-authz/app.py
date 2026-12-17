@@ -8,7 +8,7 @@ from common.observability import configure_observability, current_request_id
 from common.permissions import find_rule
 from common.security import InvalidAccessToken, JwksUnavailable, bearer_token, error, log_denied, verify_access_token
 
-app = FastAPI(title="Market - Contrôle d'accès de la passerelle")
+app = FastAPI(title="Zando - Contrôle d'accès de la passerelle")
 configure_observability(app, "gateway-authz")
 
 
@@ -22,6 +22,9 @@ def authorize(request: Request):
     path = urlsplit(request.headers.get("X-Forwarded-Uri", "/")).path
     method = request.headers.get("X-Forwarded-Method", request.method).upper()
     token = bearer_token(request.headers.get("Authorization"))
+    rule = find_rule(method, path)
+    if token is None and rule and rule.public:         # parcourir la boutique ne demande pas de compte
+        return Response(status_code=204, headers={"X-Request-ID": current_request_id()})
     if token is None:
         log_denied(401, "missing_token", method, path)
         return error("UNAUTHORIZED", "Connexion requise.", 401)
@@ -32,7 +35,6 @@ def authorize(request: Request):
     except InvalidAccessToken:
         log_denied(401, "invalid_token", method, path)
         return error("UNAUTHORIZED", "Session expirée ou jeton invalide.", 401)
-    rule = find_rule(method, path)
     if rule is None:                                   # refus par défaut : route non déclarée
         log_denied(404, "unknown_route", method, path, claims)
         return error("NOT_FOUND", "Cette route n'existe pas.", 404)

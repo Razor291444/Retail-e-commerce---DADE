@@ -27,7 +27,8 @@ public class SeedDataConfiguration {
             @Value("${security.seed.analyst-email:}") String analystEmail,
             @Value("${security.seed.analyst-password:}") String analystPassword,
             @Value("${security.seed.logistics-email:}") String logisticsEmail,
-            @Value("${security.seed.logistics-password:}") String logisticsPassword) {
+            @Value("${security.seed.logistics-password:}") String logisticsPassword,
+            @Value("${security.seed.phones:}") String phones) {
         return arguments -> {
             if (!enabled) {
                 return;
@@ -44,7 +45,20 @@ public class SeedDataConfiguration {
                     jdbc, passwordEncoder, catalogManagerEmail, catalogManagerPassword, "catalog_manager");
             seedOptionalUser(jdbc, passwordEncoder, analystEmail, analystPassword, "analyst");
             seedOptionalUser(jdbc, passwordEncoder, logisticsEmail, logisticsPassword, "logistics");
+            seedPhones(jdbc, phones);
         };
+    }
+
+    /** "email=numéro,email=numéro". Un numéro déjà choisi par l'administrateur n'est jamais remplacé. */
+    private void seedPhones(JdbcTemplate jdbc, String phones) {
+        for (String pair : phones.split(",")) {
+            String[] parts = pair.trim().split("=", 2);
+            if (parts.length == 2) {
+                jdbc.update("UPDATE auth.users SET phone_number = ? WHERE email = ? AND phone_number IS NULL "
+                                + "AND NOT EXISTS (SELECT 1 FROM auth.users WHERE phone_number = ?)",
+                        parts[1], parts[0], parts[1]);
+            }
+        }
     }
 
     private void seedOptionalUser(

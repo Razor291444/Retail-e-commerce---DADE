@@ -44,7 +44,8 @@ public class AuthController {
     public ResponseEntity<TokenResponse> login(
             @Valid @RequestBody LoginRequest request,
             @RequestAttribute(RequestIdFilter.MDC_KEY) String requestId) {
-        return tokenResponse(authService.login(request.email(), request.password(), requestId));
+        return tokenResponse(authService.login(request.email(), request.password(), requestId),
+                "Email ou mot de passe incorrect.");
     }
 
     @PostMapping("/v1/auth/refresh")
@@ -75,7 +76,7 @@ public class AuthController {
             @Valid @RequestBody OtpVerifyRequest request,
             @RequestAttribute(RequestIdFilter.MDC_KEY) String requestId) {
         return tokenResponse(authService.verifyOtp(
-                request.phone_number(), request.code(), requestId));
+                request.phone_number(), request.code(), requestId), "Code incorrect ou expiré.");
     }
 
     @GetMapping("/v1/admin/users")
@@ -99,7 +100,8 @@ public class AuthController {
             @Valid @RequestBody CreateUserRequest request,
             @AuthenticationPrincipal Jwt jwt) {
         return ResponseEntity.status(HttpStatus.CREATED).body(authService.createUser(
-                request.email(), request.password(), request.role(), UUID.fromString(jwt.getSubject())));
+                request.email(), request.password(), request.role(), request.phone_number(),
+                UUID.fromString(jwt.getSubject())));
     }
 
     @PatchMapping("/v1/admin/users/{id}")
@@ -108,13 +110,19 @@ public class AuthController {
             @PathVariable UUID id,
             @Valid @RequestBody UpdateUserRequest request,
             @AuthenticationPrincipal Jwt jwt) {
-        authService.setActive(id, request.is_active(), UUID.fromString(jwt.getSubject()));
+        UUID adminId = UUID.fromString(jwt.getSubject());
+        if (request.phone_number() != null) {
+            authService.setPhoneNumber(id, request.phone_number(), adminId);
+        }
+        if (request.is_active() != null) {
+            authService.setActive(id, request.is_active(), adminId);
+        }
         return ResponseEntity.noContent().build();
     }
 
-    private ResponseEntity<TokenResponse> tokenResponse(LoginResult result) {
+    private ResponseEntity<TokenResponse> tokenResponse(LoginResult result, String refusal) {
         if (!result.authenticated()) {
-            throw new ApiException(HttpStatus.UNAUTHORIZED, "Email ou mot de passe incorrect.");
+            throw new ApiException(HttpStatus.UNAUTHORIZED, refusal);
         }
         return ResponseEntity.ok(result.tokens());
     }

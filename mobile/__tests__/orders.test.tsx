@@ -40,7 +40,7 @@ describe("mobile order history", () => {
     expect(screen.queryByText("Aucune commande passée")).toBeNull();
     expect(apiRequest).not.toHaveBeenCalled();
 
-    fireEvent.press(screen.getByText("Retour à la connexion"));
+    fireEvent.press(screen.getByText("Se connecter"));
 
     expect(mockNavigate).toHaveBeenCalledWith("Login");
   });

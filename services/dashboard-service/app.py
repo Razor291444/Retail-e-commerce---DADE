@@ -11,7 +11,6 @@ from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import platform_health
-import platform_logs
 import repository
 from common.database import pool
 from common.messaging import KafkaOutbox
@@ -34,7 +33,7 @@ async def lifespan(app: FastAPI):
     pool.close()
 
 
-app = FastAPI(title="Market - Dashboard", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="Zando - Dashboard", version="1.0.0", lifespan=lifespan)
 configure_observability(app, "dashboard-service")
 install_error_handlers(app)
 
@@ -101,16 +100,6 @@ async def platform():
         raise HTTPException(503, {"code": "PROMETHEUS_UNAVAILABLE", "message": "Prometheus ne répond pas."}) from exc
 
 
-@app.get("/v1/platform/logs", dependencies=[allow("GET", "/v1/platform/logs")])
-async def logs(service: str | None = Query(default=None, pattern="^[a-z0-9-]{1,40}$"), level: Literal["all", "warning", "error"] = "all",
-               search: str = Query(default="", max_length=100), minutes: int = Query(default=60, ge=1, le=1440),
-               limit: int = Query(default=100, ge=1, le=500)):
-    try:
-        return {"items": await platform_logs.collect(app.state.http, service, level, search.strip(), minutes, limit)}
-    except httpx.HTTPError as exc:
-        raise HTTPException(503, {"code": "LOGS_UNAVAILABLE", "message": "Le serveur de journaux ne répond pas."}) from exc
-
-
 @app.get("/v1/access/matrix", dependencies=[allow("GET", "/v1/access/matrix")])
 def access_matrix():
     return {"rules": matrix()}
@@ -130,4 +119,7 @@ EVENT_TYPES = {"QR_SCAN": "product_viewed", "PRODUCT_VIEW": "product_viewed", "C
 def clickstream(body: ClickEvent, claims: dict = allow("POST", "/v1/clickstream-events")) -> dict[str, Any]:
     # L'horloge du téléphone peut être fausse : on n'accepte jamais une date dans le futur.
     occurred_at = min(body.timestamp if body.timestamp.tzinfo else body.timestamp.replace(tzinfo=timezone.utc), datetime.now(timezone.utc))
-    return {"status": "accepted", "event_id": repository.record_click(EVENT_TYPES[body.event], body.session_id, {**body.data, "user_id": claims["sub"]}, occurred_at)}
+    data = {key: value for key, value in body.data.items() if key != "user_id"}
+    if claims:                  # visiteur sans compte : le panier est suivi par sa session seulement
+        data["user_id"] = claims["sub"]
+    return {"status": "accepted", "event_id": repository.record_click(EVENT_TYPES[body.event], body.session_id, data, occurred_at)}

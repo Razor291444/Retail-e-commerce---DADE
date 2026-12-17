@@ -1,6 +1,6 @@
 # Contrat GraphQL du service Catalogue — version 1
 # Point d'accès : POST /v1/graphql (via la gateway)
-# Authentification : en-tête "Authorization: Bearer <JWT>" sur toutes les requêtes.
+# Lecture : libre, sans connexion. Mutations : en-tête "Authorization: Bearer <JWT>" et rôle admin ou catalog_manager.
 # Erreurs : renvoyées dans errors[].extensions.code
 #   UNAUTHENTICATED (401) : jeton absent, invalide ou expiré
 #   FORBIDDEN       (403) : rôle insuffisant
@@ -93,15 +93,12 @@ input UpdateProductInput {
 type Query {
   "Un produit par son identifiant. Utilisé par le service Commandes pour vérifier le prix."
   product(productId: Int!): Product
-    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account", "customer"])
 
   "Liste paginée (limit entre 1 et 100)."
   products(filter: ProductFilter, limit: Int = 20, offset: Int = 0): ProductPage!
-    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account", "customer"])
 
   "Catégories des produits en vente, pour les filtres."
   categories: [String!]!
-    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account", "customer"])
 }
 
 type Mutation {
