@@ -33,12 +33,12 @@ Nommage : `<domaine>-events`. 3 partitions, rétention 7 jours.
 
 | Topic | Clé du message | Producteur | Événements |
 |---|---|---|---|
-| `orders-events` | `order_id` | Commandes | `order_created`, `order_confirmed`, `order_failed`, `order_cancelled` |
-| `inventory-events` | `warehouse_id` | Stock | `stock_reserved`, `stock_released`, `stock_updated`, `warehouse_capacity_updated` |
-| `payments-events` | `order_id` | Paiement | `payment_succeeded`, `payment_failed` |
-| `catalog-events` | `product_id` | Catalogue | `product_created`, `product_updated`, `product_price_updated` |
-| `auth-events` | `user_id` (sub) | Auth | `user_authenticated`, `authentication_failed` |
-| `clickstream-events` | `session_id` | Simulateur / front | `page_viewed`, `product_viewed`, `cart_item_added`, `checkout_started` |
+| `orders-events` | `order_id` | Commandes | `order_created`, `order_confirmed`, `order_failed`, `order_cancelled`, `order_status_changed` |
+| `inventory-events` | `warehouse_id` (ou `product_id` pour un nouveau stock) | Stock | `stock_updated`, `warehouse_capacity_updated`, `stock_initialized`, `stock_initialization_failed` |
+| `payments-events` | `order_id` (référence de paiement) | Paiement | `payment_succeeded`, `payment_failed` |
+| `catalog-events` | `product_id` | Catalogue | `product_created`, `product_updated`, `product_price_updated`, `product_deleted` |
+| `auth-events` | identifiant de l'utilisateur | Auth | `user_authenticated`, `authentication_failed`, `user_created`, `role_changed`, `user_enabled`, `user_disabled` |
+| `clickstream-events` | `session_id` | Dashboard, pour le web et le mobile | `product_viewed`, `cart_item_added`, `checkout_started` |
 
 ## 3. Pourquoi ces choix
 
@@ -53,8 +53,8 @@ Nommage : `<domaine>-events`. 3 partitions, rétention 7 jours.
 ## 4. Pour publier (rappel)
 
 - Cluster de 3 brokers : réplication 3, `min.insync.replicas=2`, producteurs en `acks=all`.
-- Adresse depuis un conteneur : `kafka:9092,kafka-2:9092,kafka-3:9092`
-- Adresse depuis votre machine : `localhost:29092`
+- Adresse depuis un conteneur : `kafka-1:9092,kafka-2:9092,kafka-3:9092`
+- Kafka n'est pas ouvert hors de Docker : pour lire les messages, `docker compose --profile tools up -d kafka-ui` puis http://localhost:8090.
 - Valeur : le JSON de l'enveloppe ; clé : selon le tableau.
 
 ## 5. Payloads des événements de commande (v1)
@@ -67,10 +67,12 @@ Ce sont les champs que Spark lit pour les ventes.
   "items": [ { "product_id": 1, "quantity": 2, "unit_price_cents": 799 } ] }
 
 // order_confirmed
-{ "order_id": 42, "total_cents": 1598, "currency": "EUR" }
+{ "order_id": 42, "status": "PAID", "total_cents": 1598, "currency": "EUR",
+  "items": [ { "product_id": 1, "quantity": 2, "unit_price_cents": 799 } ] }
 
-// order_failed, order_cancelled
-{ "order_id": 42, "reason": "INSUFFICIENT_STOCK" }
+// order_failed (paiement refusé), order_cancelled (stock insuffisant ou service arrêté)
+{ "order_id": 42, "status": "CANCELLED", "reason": "INSUFFICIENT_STOCK" }
+```
 
 ## 6. Stratégie d'évolution
 
@@ -102,7 +104,7 @@ Pour un changement cassant :
 
 ## 8. Sorties de Spark (à lire par le dashboard et les alertes)
 
-Base PostgreSQL `remarket` (service `postgres`), schéma `analytics`. Les tables sont créées par le job Spark au démarrage. **Lecture seule** pour les autres services.
+Base PostgreSQL `remarket` (service `postgres`), schéma `analytics`. Les tables sont créées par `db-init` (`Storage/postgres/init/04_analytics.sql`). **Lecture seule** pour les autres services.
 
 ### `analytics.sales_per_minute` : une ligne par minute
 
@@ -119,6 +121,12 @@ Base PostgreSQL `remarket` (service `postgres`), schéma `analytics`. Les tables
 Une minute encore ouverte est **mise à jour** au fil des commandes, et ses chiffres sont définitifs 2 minutes après sa fin (watermark).
 Exemple : `SELECT * FROM analytics.sales_per_minute WHERE window_start > now() - interval '1 hour' ORDER BY window_start;`
 
+### Autres tables
+
+- `analytics.product_sales_per_hour` : unités vendues et chiffre d'affaires par produit et par heure.
+- `analytics.alerts` : alertes en cours et résolues.
+- `analytics.alert_events` : événements déjà traités, pour écarter les doublons.
+
 ### `analytics.quarantine_events` : événements rejetés
 
 | Colonne | Sens |
@@ -132,5 +140,5 @@ Exemple : `SELECT * FROM analytics.sales_per_minute WHERE window_start > now() -
 Spark **remplace** la ligne d'une minute par son total à jour (`INSERT ... ON CONFLICT DO UPDATE`), au lieu d'y ajouter des chiffres. Un lot rejoué après une panne réécrit donc les mêmes valeurs.
 
 ### Lancer et tester
-- Spark démarre avec la plateforme (`docker compose up -d`). Pour suivre son activité : `docker compose logs -f spark-streaming | grep suivi`
-- Générateur de test : `docker compose run --rm event-generator --mode normal|duplicates|late|invalid --count N`
+- Spark démarre avec la plateforme. Pour suivre son activité : `docker compose logs -f spark-streaming`
+- Doublon, retard et événement invalide : `docker compose exec -T order-service python - < scripts/demo_streaming.py`

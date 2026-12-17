@@ -379,9 +379,11 @@ def decide(age: timedelta, total_cents: int, rng: random.Random) -> tuple[str, s
         return "PAYMENT_FAILED", "failed", "AMOUNT_LIMIT_EXCEEDED_200_EUR"
     if rng.random() < 0.04:
         return "PAYMENT_FAILED", "failed", "SIMULATION_REFUSED"
+    if rng.random() < 0.02:          # stock insuffisant : la Saga s'arrête avant le paiement
+        return "CANCELLED", None, "INSUFFICIENT_STOCK"
     days = age.total_seconds() / 86_400
     if days > 4:
-        return ("CANCELLED", "paid", None) if rng.random() < 0.03 else ("DELIVERED", "paid", None)
+        return "DELIVERED", "paid", None
     if days > 1:
         return ("DELIVERED" if rng.random() < 0.55 else "PREPARING"), "paid", None
     return ("PAID" if rng.random() < 0.4 else "PREPARING"), "paid", None
@@ -389,7 +391,7 @@ def decide(age: timedelta, total_cents: int, rng: random.Random) -> tuple[str, s
 
 _UPDATE_DELTA_SECONDS = {
     "PENDING": (0, 0), "PAYMENT_FAILED": (5, 40), "PAID": (5, 60),
-    "PREPARING": (600, 10_800), "DELIVERED": (86_400, 259_200), "CANCELLED": (3_600, 172_800),
+    "PREPARING": (600, 10_800), "DELIVERED": (86_400, 259_200), "CANCELLED": (1, 5),
 }
 
 
@@ -448,6 +450,8 @@ def iter_order_chunks(n_orders, n_customers, products, stock, timestamps, now, r
                     events.append(event("order_confirmed", {**base, "items": bought}, paid_at))
                 elif pay_status == "failed":
                     events.append(event("order_failed", {"order_id": order_id, "reason": reason}, paid_at))
+                elif status == "CANCELLED":
+                    events.append(event("order_cancelled", {"order_id": order_id, "reason": reason}, updated))
 
             # Saga : réservations en cours (PENDING) et compensations récentes (RELEASED)
             if status == "PENDING" or (status == "PAYMENT_FAILED" and now - ts < timedelta(days=1)):
@@ -600,7 +604,7 @@ CHECKS = {
         SELECT count(*) FROM payments.payments p WHERE NOT EXISTS (SELECT 1 FROM orders.orders o WHERE o.payment_reference = p.order_id)""",
     "payment_status_incoherent_with_order": """
         SELECT count(*) FROM payments.payments p JOIN orders.orders o ON o.payment_reference = p.order_id
-        WHERE (p.status = 'failed') <> (o.status = 'PAYMENT_FAILED')""",
+        WHERE (p.status = 'failed') <> (o.status = 'PAYMENT_FAILED') OR o.status IN ('CANCELLED', 'PENDING')""",
     "reservations_without_order": """
         SELECT count(*) FROM inventory.reservations r WHERE NOT EXISTS (SELECT 1 FROM orders.orders o WHERE o.id = r.order_id)""",
     "reserved_quantity_differs_from_active_reservations": """

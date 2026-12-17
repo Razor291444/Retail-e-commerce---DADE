@@ -8,6 +8,7 @@ RUN mvn -B -q package -DskipTests
 
 # Étape 2 : image légère, sans compilateur et sans compte root
 FROM eclipse-temurin:25-jre-jammy
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 market
 WORKDIR /app
 COPY --from=build /app/target/*.jar app.jar

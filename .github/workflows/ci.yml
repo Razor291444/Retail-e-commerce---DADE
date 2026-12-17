@@ -2,11 +2,9 @@ name: CI
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
   pull_request:
-    branches:
-      - main
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -14,115 +12,63 @@ permissions:
 
 jobs:
   python:
-    name: Python tests and lint
+    name: Services Python
+    runs-on: ubuntu-latest
+    env: {OTEL_SDK_DISABLED: "true"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: services/requirements.txt}
+      - run: pip install -r services/requirements.txt pyyaml ruff openapi-spec-validator
+      - run: ruff check --select E4,E7,E9,F --ignore E701,E741 services Streaming Storage scripts
+      - run: python -m openapi_spec_validator contracts/openapi.yaml
+      - run: python -m unittest discover -s services/tests
+
+  java:
+    name: ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: {service: [auth-service, payment-service, catalog-service]}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: "25", cache: maven}
+      - run: mvn -B -q test      # vraies bases avec Testcontainers
+        working-directory: services/${{ matrix.service }}
+
+  spark:
+    name: Règles Spark et Data Lake
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - run: docker build -t market/spark Streaming/spark
+      - run: docker run --rm -v "$PWD/Streaming/spark:/t:ro" -w /t --entrypoint python3 market/spark -m unittest discover -p "test_*.py"
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-
-      - name: Install Ruff
-        run: >-
-          python -m pip install
-          ruff==0.17.6
-          -r Plateforme_API/gateway-authz/requirements.txt
-          -r Plateforme_API/catalog-service/requirements.txt
-          -r Plateforme_API/inventory-service/requirements.txt
-          -r Plateforme_API/order-service/requirements.txt
-          -r Plateforme_API/payment-service/requirements.txt
-
-      - name: Lint Python code
-        run: >-
-          ruff check
-          --select E4,E7,E9,F
-          --ignore E701
-          --extend-per-file-ignores "Storage/data-generator/market_datagen.py:F401"
-          --extend-per-file-ignores "Streaming/spark-streaming/sales_stream.py:E731"
-          Plateforme_API Storage/data-generator infrastructure/data-lake
-          Streaming/spark-streaming/sales_stream.py
-          Streaming/spark-streaming/alert_processor.py
-          Streaming/spark-streaming/alert_rules.py
-          Streaming/spark-streaming/stream_metrics.py
-          Streaming/spark-streaming/test_alert_processor.py
-          Streaming/spark-streaming/test_alert_rules.py
-          Streaming/event-generator/generator.py
-
-      - name: Install Python service test dependencies
-        run: >-
-          python -m pip install
-          -r Plateforme_API/alerts-service/requirements.txt
-          -r Plateforme_API/order-service/requirements.txt
-          -r Plateforme_API/inventory-service/requirements.txt
-
-      - name: Run alert and producer service tests
-        run: |
-          python Streaming/spark-streaming/test_alert_rules.py
-          python Streaming/spark-streaming/test_alert_processor.py
-          python Plateforme_API/alerts-service/test_alert_api.py
-          python Plateforme_API/order-service/test_order_service.py
-          python Plateforme_API/inventory-service/test_inventory_service.py
-          python -m unittest Plateforme_API.common.test_observability -v
-
-      - name: Run data-lake tests
-        run: python -m unittest discover -s infrastructure/data-lake -p "test_*.py" -v
-
-      - name: Run API authorization tests
-        run: python -m unittest discover -s Plateforme_API/tests -p "test_*.py" -v
-
-  frontend:
-    name: Frontend production build
+  web:
+    name: Site web
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: "22", cache: npm, cache-dependency-path: ui/package-lock.json}
+      - run: npm ci && npm run build
+        working-directory: ui
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install frontend dependencies
-        working-directory: Frontend_web
-        run: npm ci
-
-      - name: Build frontend
-        working-directory: Frontend_web
-        run: npm run build
-    
-  catalog-service:
-    name: Catalog service (Java) tests
+  mobile:
+    name: Application mobile
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Set up Java 25
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-
-      - name: Run tests (Testcontainers + MongoDB)
-        working-directory: Plateforme_API/catalog-service
-        run: ./mvnw -B test
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: "22", cache: npm, cache-dependency-path: mobile/package-lock.json}
+      - run: npm ci && npx tsc --noEmit && npx jest
+        working-directory: mobile
 
   docker:
-    name: Docker Compose validation and image builds
+    name: Images Docker
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-
-      - name: Provide Compose interpolation values
-        run: cp .env.example .env
-
-      - name: Validate Compose configuration
-        run: docker compose config --quiet
-
-      - name: Build all Compose images
-        run: docker compose build --parallel
+      - uses: actions/checkout@v4
+      - run: cp .env.example .env && docker compose config --quiet
+      - run: docker compose build

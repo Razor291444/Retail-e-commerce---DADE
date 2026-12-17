@@ -329,6 +329,8 @@ services:
     <<: *spark
     command: ["python3", "/app/lake_orchestrator.py"]
     mem_limit: 1600m
+    cpu_shares: 128      # le batch laisse toujours passer le site et le temps réel
+    cpus: 2
     environment:
       <<: *s3-env
       LAKE_DATABASE_URL: postgresql://lake_svc:${LAKE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
@@ -338,7 +340,7 @@ services:
       MONGO_URI: mongodb://${CATALOG_MONGO_USER}:${CATALOG_MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=${MONGO_DB}
       LAKE_PSEUDO_KEY: ${LAKE_PSEUDO_KEY}
       LAKE_DRIVER_MEMORY: ${LAKE_DRIVER_MEMORY:-900m}
-      BATCH_INTERVAL_SECONDS: ${BATCH_INTERVAL_SECONDS:-900}
+      BATCH_INTERVAL_SECONDS: ${BATCH_INTERVAL_SECONDS:-3600}
     depends_on:
       lake-init: {condition: service_completed_successfully}
       seed: {condition: service_completed_successfully}
