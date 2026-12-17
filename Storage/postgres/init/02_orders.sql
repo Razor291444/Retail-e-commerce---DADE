@@ -22,7 +22,7 @@ CREATE TABLE IF NOT EXISTS orders.orders (
     id                 BIGINT      NOT NULL DEFAULT nextval('orders.orders_id_seq'),
     customer_id        INTEGER     NOT NULL REFERENCES orders.customers(id) ON DELETE RESTRICT,
     status             TEXT        NOT NULL DEFAULT 'PENDING'
-                       CHECK (status IN ('PENDING','PAID','PREPARING','PAYMENT_FAILED','DELIVERED','CANCELLED')),
+                       CHECK (status IN ('PENDING','AWAITING_PAYMENT','PAID','PREPARING','PAYMENT_FAILED','DELIVERED','CANCELLED')),
     total_cents        INTEGER     NOT NULL CHECK (total_cents >= 0),
     currency           CHAR(3)     NOT NULL DEFAULT 'EUR',
     payment_reference  UUID        NOT NULL DEFAULT gen_random_uuid(),
@@ -31,6 +31,15 @@ CREATE TABLE IF NOT EXISTS orders.orders (
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (id, created_at)          -- la clé doit contenir la colonne de partition
 ) PARTITION BY RANGE (created_at);
+-- Base créée avant l'ajout du paiement séparé : on élargit la liste des statuts.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = 'orders.orders'::regclass AND conname = 'orders_status_check'
+                   AND pg_get_constraintdef(oid) LIKE '%AWAITING_PAYMENT%') THEN
+        ALTER TABLE orders.orders DROP CONSTRAINT IF EXISTS orders_status_check;
+        ALTER TABLE orders.orders ADD CONSTRAINT orders_status_check CHECK
+            (status IN ('PENDING','AWAITING_PAYMENT','PAID','PREPARING','PAYMENT_FAILED','DELIVERED','CANCELLED'));
+    END IF;
+END $$;
 ALTER SEQUENCE orders.orders_id_seq OWNED BY orders.orders.id;
 
 CREATE OR REPLACE FUNCTION orders.ensure_month_partition(p_month DATE) RETURNS TEXT

@@ -15,17 +15,25 @@ Chaque service a son propre compte SQL, limité à son schéma. Aucune clé étr
 
 ## Passer une commande : la Saga
 
+**Commander**
 1. Commandes demande les prix au Catalogue, puis enregistre la commande (`PENDING`).
-2. Stock **réserve** les quantités.
+2. Stock **réserve** les quantités : la commande passe à `AWAITING_PAYMENT`. Rien n'est débité.
+
+**Payer** (10 minutes au plus)
+
 3. Paiement **encaisse**.
-4. Stock **confirme** la sortie, et la commande passe à `PAID`.
+4. Stock **confirme** la sortie : la commande passe à `PAID`, puis `PREPARING` et `DELIVERED`.
 
 | Échec | Ce qui se passe |
 |---|---|
 | Stock insuffisant | Commande annulée, aucun paiement |
 | Paiement refusé | Stock rendu, commande `PAYMENT_FAILED` |
+| Le client annule avant de payer | Stock rendu, commande `CANCELLED` |
+| Le délai de paiement est dépassé | Même chose, automatiquement |
 | Service arrêté | Stock rendu si besoin, commande annulée, réponse en moins d'une seconde |
 | Réponse trop lente, résultat inconnu | On ne devine pas : la commande reste `PENDING` et une reprise automatique demande l'état réel, puis confirme ou annule |
+
+Payer et annuler en même temps est impossible : la première action prend la commande, l'autre est refusée (409). Une commande déjà payée ne s'annule pas : le remboursement n'est pas prévu.
 
 Chaque étape est enregistrée et visible dans le détail d'une commande.
 
@@ -43,7 +51,19 @@ Chaque étape est enregistrée et visible dans le détail d'une commande.
 
 ## Temps réel
 
-Spark lit Kafka toutes les 10 secondes : ventes par minute, ventes par produit et par heure, alertes. Il accepte 2 minutes de retard, écarte les doublons, met les événements invalides en quarantaine et reprend où il s'était arrêté grâce à ses checkpoints.
+Spark lit Kafka toutes les 5 à 10 secondes : ventes par minute, ventes par produit et par heure, alertes. Il accepte 2 minutes de retard, écarte les doublons, met les événements invalides en quarantaine et reprend où il s'était arrêté grâce à ses checkpoints.
+
+### Alertes métier
+
+| Alerte | Événement Kafka | Seuil | Fin de l'alerte |
+|---|---|---|---|
+| Rupture ou stock bas | `stock_updated` | celui du produit, envoyé dans l'événement | le stock repasse au-dessus |
+| Paiement refusé | `payment_failed` | aucun | après 24 h |
+| Pic de commandes | `order_created` | commandes par minute | après 24 h |
+| Panier abandonné | `cart_item_added` sans `checkout_started` | minutes d'attente | le client revient ou commande |
+| Entrepôt plein | `warehouse_capacity_updated` | % de remplissage | l'entrepôt se vide |
+
+Les seuils sont dans la table `analytics.alert_settings`. L'administrateur les change sur le site et Spark les relit à chaque lot. Une clé unique empêche de créer deux fois la même alerte. Chaque alerte garde l'heure de l'événement, l'heure de détection et le service d'origine. Elle est lue par l'API `/v1/alerts`, le site et le mobile ; un client ne voit que les siennes.
 
 ## Sécurité
 
@@ -55,7 +75,7 @@ Spark lit Kafka toutes les 10 secondes : ventes par minute, ventes par produit e
 
 ## Supervision
 
-Prometheus relève les mesures toutes les 5 secondes, Tempo garde les traces (10 % des requêtes) et Grafana les affiche. Un identifiant `X-Request-ID` suit chaque requête dans les journaux de tous les services.
+Prometheus relève les mesures toutes les 5 secondes, Tempo garde les traces (10 % des requêtes), **Loki** rassemble les journaux de tous les conteneurs pendant 3 jours, et Grafana affiche le tout. Les journaux se lisent aussi dans l'écran Observabilité. Aux mesures techniques s'ajoutent des mesures métier : commandes par statut, alertes créées, produits en rupture. Un identifiant `X-Request-ID` suit chaque requête dans les journaux de tous les services.
 
 ## Limites connues
 

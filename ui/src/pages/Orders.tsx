@@ -1,19 +1,21 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, graphql } from "../api";
 import type { PageProps } from "../App";
-import { Card, dateTime, Empty, euros, messageOf, Modal, Note, number, Pager, Pill, useDebounced, useLive, type Tone } from "../ui";
+import { track } from "../cart";
+import { Card, dateTime, Empty, euros, Field, messageOf, Modal, Note, number, Pager, Pill, Required, useDebounced, useLive, type Tone } from "../ui";
 
 interface Order { id: number; reference: string; status: string; total_cents: number; created_at: string; customer_name: string; items_count: number; failure_reason: string | null }
-interface Detail extends Order { items: { product_id: number; product_name: string; quantity: number; unit_price_cents: number }[]; saga: { step: string; outcome: string; detail: string | null; at: string }[] }
-interface Product { productId: number; name: string; priceCents: number }
+interface Detail extends Order { payment_deadline: string | null; customer_id: number; items: { product_id: number; product_name: string; quantity: number; unit_price_cents: number }[]; saga: { step: string; outcome: string; detail: string | null; at: string }[] }
+interface Product { productId: number; name: string; priceCents: number; left?: number }
 interface Breakers { circuit_breakers: { dependency: string; state: string }[] }
 
 const STATUS: Record<string, [Tone, string]> = {
-  PENDING: ["info", "En cours"], PAID: ["ok", "Payée"], PREPARING: ["info", "En préparation"], DELIVERED: ["ok", "Livrée"],
+  AWAITING_PAYMENT: ["warn", "À payer"], PENDING: ["info", "En cours"], PAID: ["ok", "Payée"], PREPARING: ["info", "En préparation"], DELIVERED: ["ok", "Livrée"],
   PAYMENT_FAILED: ["bad", "Paiement refusé"], CANCELLED: ["mute", "Annulée"],
 };
 const REASONS: Record<string, string> = {
   AMOUNT_LIMIT_EXCEEDED_200_EUR: "Montant au-dessus de 200 €", SIMULATION_REFUSED: "Carte refusée", INSUFFICIENT_STOCK: "Stock insuffisant",
+  CUSTOMER_CANCELLED: "Annulée par le client", STAFF_CANCELLED: "Annulée par l'équipe", PAYMENT_EXPIRED: "Non payée à temps", RECOVERED: "Fermée après une panne", PAYMENT_REFUSED: "Paiement refusé",
   STOCK_UNAVAILABLE: "Service Stock arrêté", PAYMENT_UNAVAILABLE: "Service Paiement arrêté",
 };
 const PAGE = 20;
@@ -21,13 +23,41 @@ const Status = ({ value }: { value: string }) => <Pill tone={STATUS[value]?.[0] 
 const PRODUCTS = "query($f: ProductFilter, $l: Int, $o: Int) { products(filter: $f, limit: $l, offset: $o) { totalCount items { productId name priceCents } } }";
 const place = (items: { product_id: number; quantity: number }[], customer?: number) =>
   api<Detail>("/v1/orders", { method: "POST", body: { items, customer_id: customer }, headers: { "Idempotency-Key": crypto.randomUUID() }, timeout: 40_000 });
+const pay = (id: number, card: string) => api<Detail>(`/v1/orders/${id}/payment`, { method: "POST", body: { test_card: card }, timeout: 40_000 });
+const cancel = (id: number) => api<Detail>(`/v1/orders/${id}/cancel`, { method: "POST", timeout: 40_000 });
 
-function OrderDetail({ id, onClose, onChange, canMove }: { id: number; onClose: () => void; onChange: () => void; canMove: boolean }) {
+/** Le stock est réservé : il reste à payer, ou à annuler pour le rendre. Aucun vrai numéro de carte n'est demandé. */
+function Payment({ order, onDone }: { order: Detail; onDone: () => Promise<void> }) {
+  const [card, setCard] = useState("accepted"), [busy, setBusy] = useState(""), [problem, setProblem] = useState("");
+  const run = async (kind: string, work: () => Promise<unknown>) => {
+    setBusy(kind); setProblem("");
+    try { await work(); } catch (e) { setProblem(messageOf(e)); }
+    await onDone(); setBusy("");
+  };
+  const minutes = order.payment_deadline ? Math.max(0, Math.ceil((new Date(order.payment_deadline).getTime() - Date.now()) / 60_000)) : null;
+  return (
+    <section className="pay" aria-label="Paiement">
+      <p><strong>Le stock est réservé pour vous.</strong>{minutes !== null && <span className="muted"> Sans paiement, la commande est annulée dans {minutes} min.</span>}</p>
+      <div className="cards" role="radiogroup" aria-label="Carte de test">
+        {[["accepted", "Carte de test acceptée"], ["refused", "Carte de test refusée"]].map(([id, label]) => <label key={id}><input type="radio" name="card" checked={card === id} onChange={() => setCard(id)} />{label}</label>)}
+      </div>
+      {order.total_cents > 20_000 && <Note tone="warn">Au-dessus de 200 €, la banque simulée refuse le paiement.</Note>}
+      <Note>{problem}</Note>
+      <footer><button className="danger" disabled={!!busy} onClick={() => run("cancel", () => cancel(order.id))}>{busy === "cancel" ? "Annulation..." : "Annuler la commande"}</button>
+        <button className="primary" disabled={!!busy} onClick={() => run("pay", () => pay(order.id, card))}>{busy === "pay" ? "Paiement..." : `Payer ${euros(order.total_cents)}`}</button></footer>
+    </section>
+  );
+}
+
+function OrderDetail({ id, onClose, onChange, canMove, canOrder, admin, onOpen }: { id: number; onClose: () => void; onChange: () => void; canMove: boolean; canOrder: boolean; admin: boolean; onOpen: (id: number) => void }) {
   const { data: order, error, refresh } = useLive(() => api<Detail>(`/v1/orders/${id}`), 4000, [id]);
   const [problem, setProblem] = useState("");
   const next = order?.status === "PAID" ? "PREPARING" : order?.status === "PREPARING" ? "DELIVERED" : null;
   const advance = async () => {
     try { await api(`/v1/orders/${id}/status`, { method: "PATCH", body: { status: next } }); await refresh(); onChange(); } catch (e) { setProblem(messageOf(e)); }
+  };
+  const again = async () => {
+    try { onOpen((await place(order!.items.map((i) => ({ product_id: i.product_id, quantity: i.quantity })), admin ? order!.customer_id : undefined)).id); onChange(); } catch (e) { setProblem(messageOf(e)); }
   };
   return (
     <Modal title={order ? `${order.reference} · ${order.customer_name}` : "Commande"} onClose={onClose} wide>
@@ -37,8 +67,10 @@ function OrderDetail({ id, onClose, onChange, canMove }: { id: number; onClose: 
         <table><thead><tr><th>Produit</th><th className="num">Quantité</th><th className="num">Prix</th></tr></thead>
           <tbody>{order.items.map((i) => <tr key={i.product_id}><td>{i.product_name}</td><td className="num">{i.quantity}</td><td className="num">{euros(i.quantity * i.unit_price_cents)}</td></tr>)}
             <tr className="total"><td colSpan={2}>Total</td><td className="num">{euros(order.total_cents)}</td></tr></tbody></table>
+        {order.status === "AWAITING_PAYMENT" && canOrder && <Payment order={order} onDone={async () => { await refresh(); onChange(); }} />}
         {order.saga.length > 0 && <><h3>Étapes</h3><ol className="saga">{order.saga.map((s, n) => <li key={n} className={s.outcome === "OK" ? "ok" : s.outcome === "FAILED" ? "bad" : "warn"}>
           <strong>{s.step}</strong><span>{s.outcome === "OK" ? "Réussi" : s.outcome === "FAILED" ? "Échec" : "Annulé"}{s.detail && ` : ${REASONS[s.detail] ?? s.detail}`}</span></li>)}</ol></>}
+        {canOrder && ["PAYMENT_FAILED", "CANCELLED"].includes(order.status) && <footer><button className="primary" onClick={again}>Commander à nouveau</button></footer>}
         {canMove && next && <footer><button className="primary" onClick={advance}>{next === "PREPARING" ? "Mettre en préparation" : "Marquer comme livrée"}</button></footer>}
       </>}
     </Modal>
@@ -51,28 +83,35 @@ function NewOrder({ admin, onClose, onDone }: { admin: boolean; onClose: () => v
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const lateCustomer = useDebounced(customerText), late = useDebounced(text);
   const customers = useLive(async () => (admin && !customer && lateCustomer.length > 1 ? (await api<{ items: { id: number; name: string }[] }>(`/v1/customers?search=${encodeURIComponent(lateCustomer)}`)).items : []), 600_000, [lateCustomer, customer]);
-  const products = useLive(async () => (late.length > 1 ? (await graphql<{ products: { items: Product[] } }>(PRODUCTS, { f: { search: late }, l: 6, o: 0 })).products.items : []), 600_000, [late]);
-  const add = (p: Product) => { setCart((c) => (c.some((x) => x.productId === p.productId) ? c : [...c, { ...p, quantity: 1 }])); setText(""); };
+  const products = useLive(async () => {
+    if (late.length < 2) return [];
+    const { items } = (await graphql<{ products: { items: Product[] } }>(PRODUCTS, { f: { search: late }, l: 6, o: 0 })).products;
+    const left = items.length ? await api<{ items: { product_id: number; available_quantity: number }[] }>(`/v1/inventory/availability?${items.map((p) => `product_ids=${p.productId}`).join("&")}`).then((r) => new Map(r.items.map((i) => [i.product_id, i.available_quantity]))).catch(() => null) : null;
+    return items.map((p) => ({ ...p, left: left ? left.get(p.productId) ?? 0 : undefined }));
+  }, 600_000, [late]);
+  const add = (p: Product) => { track("CART_ADD", { productId: p.productId }); setCart((c) => (c.some((x) => x.productId === p.productId) ? c : [...c, { ...p, quantity: 1 }])); setText(""); };
   const total = cart.reduce((sum, p) => sum + p.quantity * p.priceCents, 0);
   const submit = async () => {
     setBusy(true); setError("");
+    track("CHECKOUT_STARTED");
     try { onDone((await place(cart.map((p) => ({ product_id: p.productId, quantity: p.quantity })), customer?.id)).id); }
     catch (e) { setError(messageOf(e)); setBusy(false); if (e instanceof ApiError && typeof e.body.order_id === "number") onDone(e.body.order_id); }
   };
   return (
     <Modal title="Nouvelle commande" onClose={onClose} wide>
+      <Required />
       {admin && (customer ? <p className="row">Client : <strong>{customer.name}</strong><button className="link" onClick={() => setCustomer(null)}>Changer</button></p> :
-        <label>Client<input value={customerText} onChange={(e) => setCustomerText(e.target.value)} placeholder="Nom du client" autoFocus />
-          <span className="choices">{customers.data?.map((c) => <button key={c.id} onClick={() => setCustomer(c)}>{c.name}<small>n° {c.id}</small></button>)}</span></label>)}
-      <label>Ajouter un produit<input value={text} onChange={(e) => setText(e.target.value)} placeholder="Nom ou code-barres" />
-        <span className="choices">{products.data?.map((p) => <button key={p.productId} onClick={() => add(p)}>{p.name}<small>{euros(p.priceCents)}</small></button>)}</span></label>
+        <Field label="Client" required hint="Tapez au moins deux lettres du nom, puis choisissez dans la liste."><input value={customerText} onChange={(e) => setCustomerText(e.target.value)} placeholder="Nom du client" autoFocus />
+          <span className="choices">{customers.data?.map((c) => <button key={c.id} onClick={() => setCustomer(c)}>{c.name}<small>n° {c.id}</small></button>)}</span></Field>)}
+      <Field label="Ajouter un produit" required={!cart.length} hint="Nom du produit, ou code-barres complet (8 à 14 chiffres)."><input value={text} onChange={(e) => setText(e.target.value)} placeholder="Nom ou code-barres" />
+        <span className="choices">{products.data?.map((p) => <button key={p.productId} disabled={p.left === 0} onClick={() => add(p)}>{p.name}<small>{p.left === 0 ? "En rupture" : euros(p.priceCents)}</small></button>)}</span></Field>
       {cart.length > 0 && <table><tbody>{cart.map((p) => <tr key={p.productId}><td>{p.name}</td>
-        <td className="num"><input className="qty" type="number" min={1} max={1000} value={p.quantity} aria-label={`Quantité de ${p.name}`} onChange={(e) => setCart(cart.map((x) => (x === p ? { ...x, quantity: Math.max(1, Math.min(1000, Number(e.target.value) || 1)) } : x)))} /></td>
+        <td className="num"><input className="qty" type="number" min={1} max={Math.min(1000, p.left ?? 1000)} value={p.quantity} aria-label={`Quantité de ${p.name}`} onChange={(e) => setCart(cart.map((x) => (x === p ? { ...x, quantity: Math.max(1, Math.min(1000, p.left ?? 1000, Number(e.target.value) || 1)) } : x)))} /></td>
         <td className="num">{euros(p.quantity * p.priceCents)}</td><td className="num"><button className="icon" aria-label={`Retirer ${p.name}`} onClick={() => setCart(cart.filter((x) => x !== p))}>×</button></td></tr>)}
         <tr className="total"><td colSpan={2}>Total</td><td className="num">{euros(total)}</td><td /></tr></tbody></table>}
-      {total > 20_000 && <Note tone="warn">Au-dessus de 200 €, le paiement sera refusé et le stock rendu.</Note>}
+      {total > 20_000 && <Note tone="warn">Au-dessus de 200 €, la banque simulée refusera le paiement.</Note>}
       <Note>{error}</Note>
-      <footer><button onClick={onClose}>Annuler</button><button className="primary" disabled={busy || !cart.length || (admin && !customer)} onClick={submit}>{busy ? "Envoi..." : "Commander"}</button></footer>
+      <footer><button onClick={onClose}>Annuler</button><button className="primary" disabled={busy || !cart.length || (admin && !customer)} onClick={submit}>{busy ? "Envoi..." : "Commander et réserver le stock"}</button></footer>
     </Modal>
   );
 }
@@ -80,20 +119,23 @@ function NewOrder({ admin, onClose, onDone }: { admin: boolean; onClose: () => v
 /** Envoie de vraies commandes par l'API, une par seconde environ, pour voir la plateforme vivre. */
 function useSimulation(onOrder: () => void) {
   const [running, setRunning] = useState(false);
-  const [result, setResult] = useState({ paid: 0, refused: 0 });
+  const [result, setResult] = useState({ paid: 0, refused: 0, cancelled: 0 });
   const callback = useRef(onOrder);
   callback.current = onOrder;
   useEffect(() => {
     if (!running) return;
     let active = true;
-    setResult({ paid: 0, refused: 0 });
+    setResult({ paid: 0, refused: 0, cancelled: 0 });
     (async () => {
       const pool = (await graphql<{ products: { items: Product[] } }>(PRODUCTS, { f: {}, l: 100, o: Math.floor(Math.random() * 40) * 100 })).products.items;
       for (let n = 1; active && n <= 120; n++) {
         const picked = [...pool].sort(() => Math.random() - 0.5).slice(0, 1 + Math.floor(Math.random() * 4));
         const items = picked.map((p) => ({ product_id: p.productId, quantity: n % 12 === 0 ? 25 : 1 + Math.floor(Math.random() * 3) }));
-        try { const order = await place(items, 1 + Math.floor(Math.random() * 5000)); const ok = order.status === "PAID"; setResult((r) => ({ paid: r.paid + (ok ? 1 : 0), refused: r.refused + (ok ? 0 : 1) })); }
-        catch { setResult((r) => ({ ...r, refused: r.refused + 1 })); }
+        try {
+          const order = await place(items, 1 + Math.floor(Math.random() * 5000));
+          if (n % 10 === 5) { await cancel(order.id); setResult((r) => ({ ...r, cancelled: r.cancelled + 1 })); }       // le client change d'avis
+          else { await pay(order.id, n % 10 === 8 ? "refused" : "accepted"); setResult((r) => ({ ...r, paid: r.paid + 1 })); }
+        } catch { setResult((r) => ({ ...r, refused: r.refused + 1 })); }
         callback.current();
         await new Promise((done) => setTimeout(done, 700));
       }
@@ -120,7 +162,7 @@ export function Orders({ can, roles }: PageProps) {
         <input type="search" value={text} onChange={(e) => { setText(e.target.value); setOffset(0); }} placeholder={customer ? "Numéro de commande" : "Client ou CMD-000042"} aria-label="Rechercher une commande" />
         <select value={status} onChange={(e) => { setStatus(e.target.value); setOffset(0); }} aria-label="Statut"><option value="">Tous les statuts</option>{Object.entries(STATUS).map(([k, [, label]]) => <option key={k} value={k}>{label}</option>)}</select>
         <span className="grow" />
-        {can("admin") && <button onClick={simulation.toggle}>{simulation.running ? `Arrêter (${simulation.result.paid} payées, ${simulation.result.refused} refusées)` : "Simuler des ventes"}</button>}
+        {can("admin") && <button onClick={simulation.toggle}>{simulation.running ? `Arrêter (${simulation.result.paid} payées, ${simulation.result.refused} refusées, ${simulation.result.cancelled} annulées)` : "Simuler des ventes"}</button>}
         {can("admin", "customer") && <button className="primary" onClick={() => setCreating(true)}>Nouvelle commande</button>}
       </div>
       <Note>{list.error}</Note>
@@ -132,7 +174,7 @@ export function Orders({ can, roles }: PageProps) {
         {list.data?.items.length === 0 && <Empty>Aucune commande.</Empty>}
         <Pager offset={offset} limit={PAGE} total={list.data?.total ?? 0} onChange={setOffset} />
       </Card>
-      {open !== null && <OrderDetail id={open} onClose={() => setOpen(null)} onChange={list.refresh} canMove={can("admin", "logistics")} />}
+      {open !== null && <OrderDetail id={open} onClose={() => setOpen(null)} onChange={list.refresh} canMove={can("admin", "logistics")} canOrder={can("admin", "customer")} admin={can("admin")} onOpen={setOpen} />}
       {creating && <NewOrder admin={can("admin")} onClose={() => setCreating(false)} onDone={(id) => { setCreating(false); setOpen(id); void list.refresh(); }} />}
     </>
   );

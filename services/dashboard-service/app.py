@@ -11,11 +11,12 @@ from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
 import platform_health
+import platform_logs
 import repository
 from common.database import pool
 from common.messaging import KafkaOutbox
 from common.observability import configure_observability
-from common.permissions import matrix
+from common.permissions import ADMIN, ANALYST, CATALOG, LOGISTICS, matrix
 from common.security import allow, install_error_handlers
 
 ALERT_TYPES = Literal["stock_nearout", "payment_failed", "order_spike", "cart_abandoned", "warehouse_saturation"]
@@ -55,9 +56,29 @@ def product_sales(product_ids: Annotated[list[int], Query(min_length=1, max_leng
     return {"hours": hours, "items": repository.product_sales(product_ids, hours)}
 
 
-@app.get("/v1/alerts", dependencies=[allow("GET", "/v1/alerts")])
-def alerts(type: ALERT_TYPES | None = None, limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0)):
-    return repository.alerts(type, limit, offset)
+@app.get("/v1/alerts")
+def alerts(type: ALERT_TYPES | None = None, status: Literal["active", "resolved", "all"] = "active",
+           limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0), claims: dict = allow("GET", "/v1/alerts")):
+    staff = {ADMIN, CATALOG, ANALYST, LOGISTICS}.intersection(claims["roles"])
+    return repository.alerts(type, status, None if staff else claims["sub"], limit, offset)
+
+
+class SettingRequest(BaseModel):
+    key: Literal["order_spike_count", "cart_abandoned_minutes", "warehouse_fill_pct"]
+    value: int = Field(ge=1, le=100_000)
+
+
+@app.get("/v1/alerts/settings", dependencies=[allow("GET", "/v1/alerts/settings")])
+def alert_settings():
+    return {"items": repository.alert_settings()}
+
+
+@app.put("/v1/alerts/settings")
+def change_alert_setting(body: SettingRequest, claims: dict = allow("PUT", "/v1/alerts/settings")):
+    if body.key == "warehouse_fill_pct" and body.value > 100:
+        raise HTTPException(422, {"code": "VALIDATION_ERROR", "message": "Un remplissage ne dépasse pas 100 %."})
+    repository.change_alert_setting(body.key, body.value, claims["sub"])
+    return {"items": repository.alert_settings()}
 
 
 @app.get("/v1/lake", dependencies=[allow("GET", "/v1/lake")])
@@ -80,6 +101,16 @@ async def platform():
         raise HTTPException(503, {"code": "PROMETHEUS_UNAVAILABLE", "message": "Prometheus ne répond pas."}) from exc
 
 
+@app.get("/v1/platform/logs", dependencies=[allow("GET", "/v1/platform/logs")])
+async def logs(service: str | None = Query(default=None, pattern="^[a-z0-9-]{1,40}$"), level: Literal["all", "warning", "error"] = "all",
+               search: str = Query(default="", max_length=100), minutes: int = Query(default=60, ge=1, le=1440),
+               limit: int = Query(default=100, ge=1, le=500)):
+    try:
+        return {"items": await platform_logs.collect(app.state.http, service, level, search.strip(), minutes, limit)}
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, {"code": "LOGS_UNAVAILABLE", "message": "Le serveur de journaux ne répond pas."}) from exc
+
+
 @app.get("/v1/access/matrix", dependencies=[allow("GET", "/v1/access/matrix")])
 def access_matrix():
     return {"rules": matrix()}
@@ -95,8 +126,8 @@ class ClickEvent(BaseModel):
 EVENT_TYPES = {"QR_SCAN": "product_viewed", "PRODUCT_VIEW": "product_viewed", "CART_ADD": "cart_item_added", "CHECKOUT_STARTED": "checkout_started"}
 
 
-@app.post("/v1/clickstream-events", status_code=202, dependencies=[allow("POST", "/v1/clickstream-events")])
-def clickstream(body: ClickEvent) -> dict[str, Any]:
+@app.post("/v1/clickstream-events", status_code=202)
+def clickstream(body: ClickEvent, claims: dict = allow("POST", "/v1/clickstream-events")) -> dict[str, Any]:
     # L'horloge du téléphone peut être fausse : on n'accepte jamais une date dans le futur.
     occurred_at = min(body.timestamp if body.timestamp.tzinfo else body.timestamp.replace(tzinfo=timezone.utc), datetime.now(timezone.utc))
-    return {"status": "accepted", "event_id": repository.record_click(EVENT_TYPES[body.event], body.session_id, body.data, occurred_at)}
+    return {"status": "accepted", "event_id": repository.record_click(EVENT_TYPES[body.event], body.session_id, {**body.data, "user_id": claims["sub"]}, occurred_at)}

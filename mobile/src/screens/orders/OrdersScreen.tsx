@@ -127,13 +127,6 @@ export function OrdersScreen({ navigation }: Props) {
           />
         }
       >
-        <View>
-          <Text style={styles.eyebrow}>ESPACE CLIENT</Text>
-          <Text style={styles.title}>Mes commandes</Text>
-          <Text style={styles.subtitle}>
-            Suivez vos achats, du paiement à la livraison.
-          </Text>
-        </View>
         <TextInput
           value={search}
           onChangeText={(value) => {
@@ -196,7 +189,7 @@ export function OrdersScreen({ navigation }: Props) {
               >
                 <Card>
                   <View style={styles.orderHeader}>
-                    <Text style={styles.orderId}>Commande #{order.id}</Text>
+                    <Text style={styles.orderId}>Commande n° {order.id}</Text>
                     <StatusBadge status={order.status} />
                   </View>
                   <Text style={styles.total}>{formatEur(order.total_cents)}</Text>
@@ -234,18 +227,6 @@ export function OrdersScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.bg },
   content: { padding: theme.spacing.lg, gap: theme.spacing.md },
-  eyebrow: {
-    color: theme.muted,
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.8,
-  },
-  title: {
-    color: theme.ink,
-    fontSize: 24,
-    fontWeight: "700",
-    marginTop: theme.spacing.xs,
-  },
   subtitle: {
     color: theme.muted,
     fontSize: 13,

@@ -28,6 +28,9 @@ QUERIES = {
     "breakers": "circuit_breaker_state", "lag": "sum(remarket_stream_kafka_lag_messages)",
     "alerts": 'ALERTS{alertstate="firing"}', "denied": "sum by (status) (increase(authz_denied_total[1h]))",
     "outbox": "sum(outbox_pending_events)",
+    "orders": "sum by (status) (increase(market_orders_total[1h]))",
+    "business_alerts": "sum by (alert_type) (increase(remarket_stream_alerts_created_total[1h]))",
+    "stock": "max by (state) (market_stock_products)",
 }
 
 
@@ -63,5 +66,10 @@ async def collect(client: httpx.AsyncClient, freshness: float | None) -> dict:
         "firing_alerts": [{"name": r["metric"].get("alertname"), "target": r["metric"].get("job") or r["metric"].get("dependency", ""),
                            "severity": r["metric"].get("severity", "warning")} for r in results["alerts"]],
         "denied_last_hour": {r["metric"]["status"]: round(float(r["value"][1])) for r in results["denied"]},
+        "business": {
+            "orders_last_hour": {r["metric"]["status"]: round(float(r["value"][1])) for r in results["orders"]},
+            "alerts_last_hour": {r["metric"]["alert_type"]: round(float(r["value"][1])) for r in results["business_alerts"]},
+            "stock": {r["metric"]["state"]: round(float(r["value"][1])) for r in results["stock"]},
+        },
         "targets": {"p95_ms": LATENCY_TARGET_MS, "error_rate_pct": ERROR_TARGET_PCT, "lag_messages": 1000},
     }

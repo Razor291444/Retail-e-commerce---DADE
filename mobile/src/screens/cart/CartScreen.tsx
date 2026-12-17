@@ -35,10 +35,6 @@ export const CartScreen: React.FC<Props> = ({ navigation }) => {
 
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <Text style={styles.headerTitle}>Mon Panier</Text>
-      </View>
-
       <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
         {eventError ? <Text style={styles.eventError} accessibilityRole="alert">{eventError}</Text> : null}
 
@@ -94,7 +90,7 @@ export const CartScreen: React.FC<Props> = ({ navigation }) => {
           <Text style={styles.totalValue}>{formatEur(totalCents)}</Text>
         </View>
         <Button
-          label="Continuer vers le paiement"
+          label="Commander"
           disabled={items.length === 0}
           onPress={handleCheckout}
           style={styles.payBtn}
@@ -106,17 +102,6 @@ export const CartScreen: React.FC<Props> = ({ navigation }) => {
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: '#F4F6FA' },
-  header: {
-    backgroundColor: '#FFFFFF',
-    paddingHorizontal: 18,
-    paddingVertical: 15,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    borderBottomWidth: 1,
-    borderBottomColor: '#E7EAF0',
-  },
-  headerTitle: { color: '#172033', fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
   eventError: { color: '#991B1B', fontSize: 12 },
   itemCard: {
     backgroundColor: '#FFFFFF',

@@ -81,7 +81,7 @@ public class PaymentService {
                 status, failureReason, paymentId);
         PaymentResponse payment = getById(paymentId);
         enqueue(status.equals("paid") ? "payment_succeeded" : "payment_failed",
-                payment, correlationId);
+                payment, request.user_id(), correlationId);
         return new PaymentResult(payment, true);
     }
 
@@ -126,7 +126,7 @@ public class PaymentService {
                 result.getTimestamp("updated_at").toInstant());
     }
 
-    private void enqueue(String eventType, PaymentResponse payment, String correlationId) {
+    private void enqueue(String eventType, PaymentResponse payment, UUID userId, String correlationId) {
         Map<String, Object> payload = new java.util.LinkedHashMap<>();
         payload.put("payment_id", payment.id().toString());
         payload.put("order_id", payment.order_id().toString());
@@ -135,6 +135,9 @@ public class PaymentService {
         payload.put("status", payment.status());
         if (payment.failure_reason() != null) {
             payload.put("failure_reason", payment.failure_reason());
+        }
+        if (userId != null) {       // permet à Spark d'adresser l'alerte au bon client
+            payload.put("user_id", userId.toString());
         }
 
         Map<String, Object> event = Map.of(

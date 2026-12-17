@@ -52,17 +52,35 @@ def product_sales(product_ids: list[int], hours: int) -> list[dict[str, Any]]:
     return [{"product_id": r[0], "units_sold": int(r[1]), "units_per_hour": round(int(r[1]) / hours, 2), "revenue_cents": int(r[2])} for r in rows]
 
 
-def alerts(kind: str | None, limit: int, offset: int) -> dict[str, Any]:
-    where = f"WHERE {VISIBLE_ALERTS} AND (%(kind)s::text IS NULL OR alert_type = %(kind)s)"
-    values = {"kind": kind, "limit": limit, "offset": offset}
+STATUS_FILTERS = {"active": VISIBLE_ALERTS, "resolved": "resolved_at IS NOT NULL", "all": "true"}
+
+
+def alerts(kind: str | None, status: str, user_id: str | None, limit: int, offset: int) -> dict[str, Any]:
+    """user_id : un client ne reçoit que ses propres alertes (paiement refusé, panier abandonné)."""
+    scope = f"{STATUS_FILTERS[status]} AND (%(user)s::text IS NULL OR details->>'user_id' = %(user)s)"
+    values = {"kind": kind, "user": user_id, "limit": limit, "offset": offset}
     with pool.connection() as conn:
-        by_type = dict(conn.execute(f"SELECT alert_type, count(*) FROM analytics.alerts WHERE {VISIBLE_ALERTS} GROUP BY 1").fetchall())
+        by_type = dict(conn.execute(f"SELECT alert_type, count(*) FROM analytics.alerts WHERE {scope} GROUP BY 1", values).fetchall())
         rows = conn.execute(
-            "SELECT id, alert_type, severity, title, message, source, occurred_at, details FROM analytics.alerts "
-            f"{where} ORDER BY occurred_at DESC, id LIMIT %(limit)s OFFSET %(offset)s", values).fetchall()
+            "SELECT id, alert_type, severity, title, message, source, occurred_at, details - 'user_id', created_at, resolved_at "
+            f"FROM analytics.alerts WHERE {scope} AND (%(kind)s::text IS NULL OR alert_type = %(kind)s) "
+            "ORDER BY occurred_at DESC, id LIMIT %(limit)s OFFSET %(offset)s", values).fetchall()
     return {"total": by_type.get(kind, 0) if kind else sum(by_type.values()), "by_type": by_type, "limit": limit, "offset": offset,
             "items": [{"id": str(r[0]), "type": r[1], "severity": r[2], "title": r[3], "message": r[4], "source": r[5],
-                       "occurred_at": r[6].isoformat(), "details": r[7]} for r in rows]}
+                       "occurred_at": r[6].isoformat(), "details": r[7], "detected_at": r[8].isoformat(),
+                       "resolved_at": r[9].isoformat() if r[9] else None} for r in rows]}
+
+
+def alert_settings() -> list[dict[str, Any]]:
+    with pool.connection() as conn:
+        rows = conn.execute("SELECT key, value, updated_at FROM analytics.alert_settings ORDER BY key").fetchall()
+    return [{"key": r[0], "value": r[1], "updated_at": r[2].isoformat()} for r in rows]
+
+
+def change_alert_setting(key: str, value: int, user: str) -> None:
+    with pool.connection() as conn:
+        conn.execute("INSERT INTO analytics.alert_settings(key, value, updated_by) VALUES (%s, %s, %s) ON CONFLICT (key) DO UPDATE "
+                     "SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = now()", (key, value, user))
 
 
 def lake() -> dict[str, Any]:

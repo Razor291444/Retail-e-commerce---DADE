@@ -191,20 +191,11 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.topBar}>
-        <View style={styles.headingRow}>
-          <View>
-            <Text style={styles.eyebrow}>MARCHÉ</Text>
-            <Text style={styles.heading}>Le catalogue</Text>
-          </View>
-          {stockError || eventError ? (
-            <Text style={styles.eventError} accessibilityRole="alert">
-              {[stockError, eventError].filter(Boolean).join(' ')}
-            </Text>
-          ) : null}
-        </View>
-        <Text style={styles.intro}>
-          Des produits de qualité, sélectionnés pour vous.
-        </Text>
+        {stockError || eventError ? (
+          <Text style={styles.eventError} accessibilityRole="alert">
+            {[stockError, eventError].filter(Boolean).join(' ')}
+          </Text>
+        ) : null}
         <View style={styles.searchWrap}>
           <Text style={styles.searchIcon} aria-hidden>
             ⌕
@@ -411,7 +402,7 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
                     accessibilityLabel={`Ajouter ${item.name} au panier`}
                   >
                     <Text style={styles.addIcon}>＋</Text>
-                    <Text style={styles.addText}>{item.stockQuantity === 0 ? 'Indisponible' : 'Ajouter'}</Text>
+                    <Text style={styles.addText}>{item.stockQuantity === 0 ? 'En rupture' : 'Ajouter'}</Text>
                   </Pressable>
                 )}
               </View>
@@ -434,6 +425,7 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
           }
         />
       )}
+      {cart.items.length > 0 ? (
       <Pressable
         style={styles.cartButton}
         onPress={() => navigation.navigate('Cart')}
@@ -441,9 +433,10 @@ export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<M
         accessibilityLabel={`Aller au panier, ${cart.items.reduce((total, item) => total + item.quantity, 0)} unités`}
       >
         <Text style={styles.cartButtonText}>
-          Aller au panier · {cart.items.reduce((total, item) => total + item.quantity, 0)} unités
+          Voir le panier · {cart.items.reduce((total, item) => total + item.quantity, 0)} article(s)
         </Text>
       </Pressable>
+      ) : null}
     </SafeAreaView>
   );
 };
@@ -457,25 +450,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#E7EAF0',
   },
-  headingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  eyebrow: {
-    color: '#667085',
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 1.25,
-  },
-  heading: {
-    color: '#172033',
-    fontSize: 25,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    marginTop: 3,
-  },
-  intro: { color: '#667085', fontSize: 12, marginTop: 5 },
   liveBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -490,7 +464,6 @@ const styles = StyleSheet.create({
   liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#12B76A' },
   liveText: { color: '#027A48', fontSize: 10, fontWeight: '700' },
   searchWrap: {
-    marginTop: 15,
     height: 46,
     flexDirection: 'row',
     alignItems: 'center',

@@ -50,7 +50,7 @@ jest.mock("../src/store/AuthContext", () => ({
 }));
 jest.mock("@react-navigation/native", () => ({
   ...jest.requireActual("@react-navigation/native"),
-  useNavigation: () => ({ navigate: mockNavigate }),
+  useNavigation: () => ({ navigate: mockNavigate, replace: mockNavigate }),
 }));
 
 describe("active mobile checkout flow", () => {
@@ -60,12 +60,12 @@ describe("active mobile checkout flow", () => {
 
   it("only starts checkout from the mounted cart and sends the clickstream event", async () => {
     const navigation = {
-      getParent: () => ({ navigate: mockNavigate }),
+      getParent: () => ({ navigate: mockNavigate, replace: mockNavigate }),
       navigate: jest.fn(),
     };
     const screen = render(<CartScreen navigation={navigation as never} route={{} as never} />);
 
-    fireEvent.press(screen.getByText("Continuer vers le paiement"));
+    fireEvent.press(screen.getByText("Commander"));
 
     expect(mockSendEvent).toHaveBeenCalledWith("CHECKOUT_STARTED");
     expect(mockNavigate).toHaveBeenCalledWith("Checkout");
@@ -77,14 +77,14 @@ describe("active mobile checkout flow", () => {
 
     fireEvent.press(screen.getByText("Confirmer la commande"));
 
-    await waitFor(() => expect(screen.getByText(/Résultat à vérifier.*#21/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/commande n° 21 est encore en cours/)).toBeTruthy());
     expect(mockCart.clear).not.toHaveBeenCalled();
     expect(mockNavigate).not.toHaveBeenCalledWith("OrderTracking", { orderId: 21 });
     expect(clearOrderIdempotencyKey).not.toHaveBeenCalled();
   });
 
-  it("clears the cart and opens the real order only after server PAID confirmation", async () => {
-    (apiRequest as jest.Mock).mockResolvedValue({ id: 22, status: "PAID" });
+  it("clears the cart and opens the payment step once the stock is reserved", async () => {
+    (apiRequest as jest.Mock).mockResolvedValue({ id: 22, status: "AWAITING_PAYMENT" });
     const screen = render(<CheckoutScreen />);
 
     fireEvent.press(screen.getByText("Confirmer la commande"));
@@ -94,13 +94,13 @@ describe("active mobile checkout flow", () => {
     expect(clearOrderIdempotencyKey).toHaveBeenCalledWith(201);
   });
 
-  it("keeps the cart when the server refuses the payment", async () => {
-    (apiRequest as jest.Mock).mockRejectedValue(Object.assign(new Error("refused"), { status: 422 }));
+  it("keeps the cart when there is not enough stock", async () => {
+    (apiRequest as jest.Mock).mockRejectedValue(Object.assign(new Error("refused"), { status: 409 }));
     const screen = render(<CheckoutScreen />);
 
     fireEvent.press(screen.getByText("Confirmer la commande"));
 
-    await waitFor(() => expect(screen.getByText(/Paiement refusé/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/stock ou le catalogue a changé/)).toBeTruthy());
     expect(apiRequest).toHaveBeenCalledWith(
       "/orders",
       expect.objectContaining({
@@ -109,7 +109,7 @@ describe("active mobile checkout flow", () => {
       "stable-key",
     );
     expect(mockCart.clear).not.toHaveBeenCalled();
-    expect(clearOrderIdempotencyKey).toHaveBeenCalledWith(422);
+    expect(clearOrderIdempotencyKey).toHaveBeenCalledWith(409);
   });
 
   it("renders the order details returned by the tracking API", async () => {
@@ -131,5 +131,38 @@ describe("active mobile checkout flow", () => {
     expect(screen.getByText(/3 ×/)).toBeTruthy();
     expect(screen.getByText(/12,99/)).toBeTruthy();
     expect(apiRequest).toHaveBeenCalledWith("/orders/24");
+  });
+
+  const waiting = { id: 25, status: "AWAITING_PAYMENT", total_cents: 500, created_at: "2026-02-01T10:00:00Z", items: [] };
+  const track = () => render(
+    <OrderTrackingScreen navigation={{ navigate: mockNavigate } as never} route={{ params: { orderId: 25 } } as never} />,
+  );
+
+  it("shows a refused card and offers to order again", async () => {
+    (apiRequest as jest.Mock)
+      .mockResolvedValueOnce(waiting)
+      .mockRejectedValueOnce(Object.assign(new Error("refused"), { status: 422 }))
+      .mockResolvedValue({ ...waiting, status: "PAYMENT_FAILED", failure_reason: "SIMULATION_REFUSED" });
+    const screen = track();
+
+    fireEvent.press(await screen.findByText("Carte de test refusée"));
+    fireEvent.press(screen.getByText(/^Payer/));
+
+    await waitFor(() => expect(screen.getByText(/La banque a refusé la carte/)).toBeTruthy());
+    expect(apiRequest).toHaveBeenCalledWith("/orders/25/payment", { method: "POST", body: JSON.stringify({ test_card: "refused" }) });
+    expect(screen.getByText("Commander à nouveau")).toBeTruthy();
+  });
+
+  it("cancels an unpaid order", async () => {
+    (apiRequest as jest.Mock)
+      .mockResolvedValueOnce(waiting)
+      .mockResolvedValueOnce({})
+      .mockResolvedValue({ ...waiting, status: "CANCELLED", failure_reason: "CUSTOMER_CANCELLED" });
+    const screen = track();
+
+    fireEvent.press(await screen.findByText("Annuler la commande"));
+
+    await waitFor(() => expect(screen.getByText("Vous avez annulé cette commande.")).toBeTruthy());
+    expect(apiRequest).toHaveBeenCalledWith("/orders/25/cancel", { method: "POST" });
   });
 });

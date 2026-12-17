@@ -66,6 +66,15 @@ CREATE TABLE IF NOT EXISTS analytics.alert_cart_sessions (
     abandonment_alerted  BOOLEAN     NOT NULL DEFAULT false,
     alert_dedupe_key     TEXT
 );
+ALTER TABLE analytics.alert_cart_sessions ADD COLUMN IF NOT EXISTS user_id TEXT;
+-- Seuils des alertes : Spark les relit à chaque lot, l'administrateur les change depuis le site.
+CREATE TABLE IF NOT EXISTS analytics.alert_settings (
+    key         TEXT        PRIMARY KEY,
+    value       INTEGER     NOT NULL CHECK (value > 0),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_by  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_user ON analytics.alerts ((details->>'user_id'), occurred_at DESC) WHERE details ? 'user_id';
 CREATE TABLE IF NOT EXISTS analytics.clickstream_outbox (
     event_id        UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
     topic           TEXT        NOT NULL,

@@ -21,7 +21,7 @@ class FakeRepository:
         self.status, self.reason, self.steps = "PENDING", None, []
 
     def get(self, order_id, subject=None, with_saga=True):
-        return {"id": order_id, "total_cents": 500, "payment_reference": "ref-1", "items": [{"product_id": 1, "quantity": 2}]}
+        return {"id": order_id, "total_cents": 500, "payment_reference": "ref-1", "customer_subject": "u-1", "items": [{"product_id": 1, "quantity": 2}]}
 
     def log_step(self, order_id, step, outcome, detail=None):
         self.steps.append((step, outcome))
@@ -35,11 +35,12 @@ class FakeRepository:
 
 class FakeService:
     def __init__(self, answers):
-        self.answers, self.calls = answers, []
+        self.answers, self.calls, self.bodies = answers, [], []
 
     async def call(self, method, path, **kwargs):
         action = path.rsplit("/", 1)[-1] if method == "POST" else "read"
         self.calls.append((action, kwargs.get("headers", {})))
+        self.bodies.append(kwargs.get("json"))
         answer = self.answers[action]
         if isinstance(answer, Exception):
             raise answer
@@ -62,16 +63,51 @@ class SagaTests(unittest.IsolatedAsyncioTestCase):
     def actions(self, service):
         return [action for action, _ in service.calls]
 
+    async def order_and_pay(self, saga, outcome="accepted"):
+        await saga.reserve(1, "req")
+        await saga.pay(1, outcome, "req")
+
     async def fails_with(self, saga, code):
         with self.assertRaises(SagaError) as caught:
-            await saga.run(1, "req")
+            await self.order_and_pay(saga)
         self.assertEqual(caught.exception.code, code)
 
     async def test_success(self):
-        await self.build().run(1, "req")
+        await self.order_and_pay(self.build())
         self.assertEqual(self.repo.status, "PAID")
         self.assertEqual(self.actions(self.stock), ["reservations", "confirm"])
         self.assertEqual(self.payment.calls[0][1]["Idempotency-Key"], "ref-1")
+
+    async def test_ordering_does_not_charge(self):
+        await self.build().reserve(1, "req")
+        self.assertEqual(self.repo.status, "AWAITING_PAYMENT")
+        self.assertEqual(self.payment.calls, [])
+
+    async def test_cancelled_order_gives_stock_back_and_cannot_be_paid(self):
+        saga = self.build()
+        await saga.reserve(1, "req")
+        await saga.cancel(1, "CUSTOMER_CANCELLED", "req")
+        self.assertEqual((self.repo.status, self.repo.reason), ("CANCELLED", "CUSTOMER_CANCELLED"))
+        self.assertEqual(self.actions(self.stock), ["reservations", "release"])
+        with self.assertRaises(SagaError) as caught:
+            await saga.pay(1, "accepted", "req")
+        self.assertEqual(caught.exception.code, "ORDER_NOT_PAYABLE")
+        self.assertEqual(self.payment.calls, [])
+
+    async def test_second_payment_is_refused(self):
+        saga = self.build()
+        await self.order_and_pay(saga)
+        with self.assertRaises(SagaError):
+            await saga.pay(1, "accepted", "req")
+        self.assertEqual(len(self.payment.calls), 1)
+
+    async def test_refused_card_and_customer_reach_the_payment_service(self):
+        saga = self.build(payment={"payments": (422, {"failure_reason": "SIMULATION_REFUSED"})})
+        with self.assertRaises(SagaError):
+            await self.order_and_pay(saga, "refused")
+        self.assertEqual(self.payment.bodies[0]["simulation_outcome"], "refused")
+        self.assertEqual(self.payment.bodies[0]["user_id"], "u-1")
+        self.assertEqual(self.repo.status, "PAYMENT_FAILED")
 
     async def test_no_stock_means_no_payment(self):
         await self.fails_with(self.build(stock={"reservations": (409, {"code": "INSUFFICIENT_STOCK"})}), "INSUFFICIENT_STOCK")

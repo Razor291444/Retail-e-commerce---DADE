@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import os
 from contextlib import asynccontextmanager
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -47,6 +47,12 @@ class StockRequest(BaseModel):
     reorder_threshold: int | None = Field(default=None, ge=0, le=MAX_INT)
 
 
+class RestockRequest(BaseModel):
+    warehouse_id: int = Field(gt=0)
+    quantity: int = Field(ge=0, le=1_000_000, description="Unités livrées, ajoutées au stock actuel")
+    reorder_threshold: int | None = Field(default=None, ge=0, le=MAX_INT)
+
+
 class Line(BaseModel):
     product_id: int = Field(gt=0, le=MAX_INT)
     quantity: int = Field(gt=0, le=MAX_INT)
@@ -75,9 +81,9 @@ def health() -> dict[str, str]:
 
 @app.get("/v1/inventory", dependencies=[allow("GET", "/v1/inventory")])
 def list_stock(product_ids: Annotated[list[Annotated[int, Field(gt=0, le=MAX_INT)]] | None, Query(max_length=200)] = None,
-               warehouse_id: int | None = Query(default=None, gt=0), low_stock: bool = False,
+               warehouse_id: int | None = Query(default=None, gt=0), state: Literal["out", "low", "tension", "ok"] | None = None,
                limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
-    return repository.search(product_ids, warehouse_id, low_stock, limit, offset)
+    return repository.search(product_ids, warehouse_id, state, limit, offset)
 
 
 @app.get("/v1/inventory/summary", dependencies=[allow("GET", "/v1/inventory/summary")])
@@ -101,6 +107,11 @@ def get_stock(product_id: int):
 @app.put("/v1/inventory/{product_id}", dependencies=[allow("PUT", "/v1/inventory/{id}")])
 def update_stock(product_id: int, body: StockRequest):
     return repository.set_stock(product_id, body.warehouse_id, body.quantity, body.reorder_threshold, current_request_id())
+
+
+@app.post("/v1/inventory/{product_id}/restock", dependencies=[allow("POST", "/v1/inventory/{id}/restock")])
+def restock(product_id: int, body: RestockRequest):
+    return repository.restock(product_id, body.warehouse_id, body.quantity, body.reorder_threshold, current_request_id())
 
 
 @app.post("/v1/inventory/reservations", dependencies=[allow("POST", "/v1/inventory/reservations")])

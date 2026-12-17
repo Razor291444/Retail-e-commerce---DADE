@@ -63,7 +63,7 @@ class JsonLogFormatter(logging.Formatter):
             "span_id": f"{trace_context.span_id:016x}" if trace_context.is_valid else None,
         }
         for field in ("method", "route", "status_code", "duration_ms", "user", "roles", "reason",
-                      "dependency", "order_id", "step", "rows"):
+                      "dependency", "order_id", "step", "rows", "status", "product_id", "warehouse_id", "quantity"):
             value = getattr(record, field, None)
             if value is not None:
                 entry[field] = value

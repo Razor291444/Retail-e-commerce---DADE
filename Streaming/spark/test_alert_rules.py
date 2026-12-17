@@ -10,6 +10,7 @@ from alert_rules import (
     parse_occurred_at,
     payment_alert,
     stock_alert,
+    warehouse_alert,
 )
 
 
@@ -91,6 +92,22 @@ class AlertRuleTests(unittest.TestCase):
         )
         alert = cart_abandonment_alert("session-1", "clickstream", cart_at)
         self.assertEqual(alert["dedupe_key"], f"cart_abandoned:session-1:{cart_at.isoformat()}")
+
+    def test_out_of_stock_is_critical(self):
+        event = {"event_type": "stock_updated", "source": "inventory-service", "occurred_at": self.now,
+                 "payload": {"product_id": 1, "warehouse_id": 1, "available_quantity": 0, "reorder_threshold": 5}}
+        self.assertEqual((stock_alert(event)["title"], stock_alert(event)["severity"]), ("Rupture de stock", "critical"))
+
+    def test_warehouse_alert_uses_the_configured_limit(self):
+        event = {"source": "inventory-service", "occurred_at": self.now, "payload": {"warehouse_id": 1, "fill_rate_pct": 85}}
+        self.assertIsNone(warehouse_alert(event, 90))
+        self.assertEqual(warehouse_alert(event, 80)["details"]["threshold"], 80)
+
+    def test_customer_is_attached_to_personal_alerts(self):
+        event = {"event_type": "payment_failed", "source": "payment-service", "occurred_at": self.now,
+                 "payload": {"payment_id": "p", "order_id": "o", "user_id": "u-1"}}
+        self.assertEqual(payment_alert(event)["details"]["user_id"], "u-1")
+        self.assertEqual(cart_abandonment_alert("s", "clickstream-api", self.now, "u-1", 30)["details"]["user_id"], "u-1")
 
     def test_policy_rejects_non_positive_thresholds(self):
         with self.assertRaises(ValueError):

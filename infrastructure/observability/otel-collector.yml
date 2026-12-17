@@ -5,8 +5,23 @@ receivers:
         endpoint: 0.0.0.0:4317
       http:
         endpoint: 0.0.0.0:4318
+  # Lit les fichiers de journaux de Docker : aucun service n'a besoin de connaître Loki.
+  filelog:
+    include: [/var/lib/docker/containers/*/*-json.log]
+    start_at: end
+    storage: file_storage
+    operators:
+      - type: json_parser
+        timestamp: {parse_from: attributes.time, layout_type: gotime, layout: "2006-01-02T15:04:05.999999999Z07:00"}
+      - {type: filter, expr: 'attributes.attrs == nil or attributes.attrs["com.docker.compose.project"] != "market"'}
+      - {type: move, from: 'attributes.attrs["com.docker.compose.service"]', to: 'resource["service.name"]'}
+      - {type: move, from: attributes.log, to: body}
+      - {type: remove, field: attributes.attrs}
+      - {type: remove, field: attributes.time}
+      - {type: remove, field: attributes.stream}
 
 processors:
+  memory_limiter: {check_interval: 2s, limit_mib: 150}
   batch:
 
 exporters:
@@ -14,10 +29,20 @@ exporters:
     endpoint: tempo:4317
     tls:
       insecure: true
+  otlphttp/loki:
+    endpoint: http://loki:3100/otlp
+
+extensions:
+  file_storage: {directory: /var/lib/otelcol}      # reprend où il s'était arrêté
 
 service:
+  extensions: [file_storage]
   pipelines:
     traces:
       receivers: [otlp]
       processors: [batch]
       exporters: [otlp/tempo]
+    logs:
+      receivers: [filelog]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/loki]

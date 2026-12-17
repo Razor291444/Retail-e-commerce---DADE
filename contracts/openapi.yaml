@@ -75,7 +75,7 @@ paths:
         default: {$ref: '#/components/responses/Error'}
     post:
       tags: [Commandes]
-      summary: Commander (Saga stock, paiement, confirmation)
+      summary: Commander et réserver le stock (étape 1 de la Saga)
       description: Le prix vient du Catalogue, jamais du client. La même clé d'idempotence rend la même commande.
       parameters:
         - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
@@ -99,11 +99,11 @@ paths:
                       product_id: {type: integer, minimum: 1}
                       quantity: {type: integer, minimum: 1, maximum: 1000}
       responses:
-        '201': {description: Commande payée, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        '201': {description: 'Stock réservé, commande AWAITING_PAYMENT', content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
         '200': {description: Commande déjà créée avec cette clé, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
         '409': {description: 'INSUFFICIENT_STOCK, PRODUCT_UNAVAILABLE ou IDEMPOTENCY_CONFLICT', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-        '422': {description: 'PAYMENT_REFUSED (plus de 200 €) ou VALIDATION_ERROR', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-        '503': {description: 'STOCK_UNAVAILABLE, PAYMENT_UNAVAILABLE ou ORDER_PENDING (fin automatique)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: 'VALIDATION_ERROR', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '503': {description: 'STOCK_UNAVAILABLE ou ORDER_PENDING (fin automatique)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/orders/{id}:
     parameters: [{$ref: '#/components/parameters/id'}]
@@ -112,6 +112,28 @@ paths:
       summary: Lire une commande et les étapes de sa Saga
       responses:
         '200': {description: Commande, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/orders/{id}/payment:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [Commandes]
+      summary: Payer une commande (étape 2 de la Saga)
+      description: Paiement simulé, aucune donnée bancaire. Un refus rend le stock et ferme la commande.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, properties: {test_card: {enum: [accepted, refused], default: accepted}}}}}}
+      responses:
+        '200': {description: Commande payée, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        '409': {description: 'ORDER_NOT_PAYABLE : déjà payée, annulée ou expirée', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: 'PAYMENT_REFUSED : carte refusée ou plus de 200 €', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '503': {description: 'PAYMENT_UNAVAILABLE ou ORDER_PENDING (fin automatique)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/orders/{id}/cancel:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [Commandes]
+      summary: Annuler une commande non payée et rendre le stock
+      responses:
+        '200': {description: Commande annulée, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        '409': {description: ORDER_NOT_PAYABLE, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/orders/{id}/status:
     parameters: [{$ref: '#/components/parameters/id'}]
@@ -151,7 +173,7 @@ paths:
       parameters:
         - {name: product_ids, in: query, schema: {type: array, maxItems: 200, items: {type: integer}}}
         - {name: warehouse_id, in: query, schema: {type: integer}}
-        - {name: low_stock, in: query, schema: {type: boolean}}
+        - {name: state, in: query, description: 'out : rupture, low : sous le seuil, tension : les deux', schema: {enum: [out, low, tension, ok]}}
         - {$ref: '#/components/parameters/limit'}
         - {$ref: '#/components/parameters/offset'}
       responses:
@@ -199,6 +221,26 @@ paths:
       responses:
         '200': {description: Stock à jour, content: {application/json: {schema: {type: object}}}}
         '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/inventory/{id}/restock:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [Stock]
+      summary: Ajouter une livraison au stock
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [warehouse_id, quantity]
+              properties:
+                warehouse_id: {type: integer, minimum: 1}
+                quantity: {type: integer, minimum: 0, maximum: 1000000, description: Unités ajoutées au stock actuel}
+                reorder_threshold: {type: integer, minimum: 0}
+      responses:
+        '200': {description: Ligne de stock après l'ajout, content: {application/json: {schema: {$ref: '#/components/schemas/StockLine'}}}}
+        '409': {description: WAREHOUSE_FULL, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
         default: {$ref: '#/components/responses/Error'}
   /v1/inventory/reservations:
     post:
@@ -276,12 +318,33 @@ paths:
   /v1/alerts:
     get:
       tags: [Dashboard]
-      summary: Alertes en cours, calculées par Spark
+      summary: Alertes calculées par Spark
+      description: Un client ne reçoit que les siennes (paiement refusé, panier abandonné).
       parameters:
+        - {name: status, in: query, schema: {enum: [active, resolved, all], default: active}}
         - {name: type, in: query, schema: {enum: [stock_nearout, payment_failed, warehouse_saturation, order_spike, cart_abandoned]}}
         - {$ref: '#/components/parameters/limit'}
         - {$ref: '#/components/parameters/offset'}
-      responses: {'200': {description: Alertes, content: {application/json: {schema: {$ref: '#/components/schemas/Page'}}}}, default: {$ref: '#/components/responses/Error'}}
+      responses:
+        '200':
+          description: Une page d'alertes
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/Alert'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/alerts/settings:
+    get:
+      tags: [Dashboard]
+      summary: Seuils utilisés par Spark
+      responses: {'200': {description: Seuils, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, default: {$ref: '#/components/responses/Error'}}
+    put:
+      tags: [Dashboard]
+      summary: Changer un seuil, appliqué au prochain lot de Spark
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [key, value], properties: {key: {enum: [order_spike_count, cart_abandoned_minutes, warehouse_fill_pct]}, value: {type: integer, minimum: 1}}}}}}
+      responses: {'200': {description: Seuils, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, default: {$ref: '#/components/responses/Error'}}
   /v1/clickstream-events:
     post:
       tags: [Dashboard]
@@ -316,6 +379,17 @@ paths:
       tags: [Administration]
       summary: Santé des services, retard du temps réel, disjoncteurs
       responses: {'200': {description: Mesures Prometheus, content: {application/json: {schema: {type: object}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/platform/logs:
+    get:
+      tags: [Administration]
+      summary: Journaux de tous les services, lus dans Loki
+      parameters:
+        - {name: service, in: query, schema: {type: string}}
+        - {name: level, in: query, schema: {enum: [all, warning, error], default: all}}
+        - {name: search, in: query, description: 'Mot, numéro de commande ou request_id', schema: {type: string, maxLength: 100}}
+        - {name: minutes, in: query, schema: {type: integer, minimum: 1, maximum: 1440, default: 60}}
+        - {$ref: '#/components/parameters/limit'}
+      responses: {'200': {description: Lignes de journal, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, default: {$ref: '#/components/responses/Error'}}
   /v1/access/matrix:
     get:
       tags: [Administration]
@@ -378,7 +452,7 @@ components:
         roles: {type: array, items: {type: string}}
         expires_in: {type: integer, examples: [900]}
     User: {type: object, properties: {id: {type: string, format: uuid}, email: {type: string}, is_active: {type: boolean}, roles: {type: array, items: {type: string}}}}
-    OrderStatus: {enum: [PENDING, PAID, PREPARING, DELIVERED, PAYMENT_FAILED, CANCELLED]}
+    OrderStatus: {enum: [PENDING, AWAITING_PAYMENT, PAID, PREPARING, DELIVERED, PAYMENT_FAILED, CANCELLED]}
     OrderSummary:
       type: object
       properties:
@@ -388,6 +462,7 @@ components:
         total_cents: {type: integer}
         created_at: {type: string, format: date-time}
         failure_reason: {type: [string, 'null']}
+        payment_deadline: {type: [string, 'null'], format: date-time, description: Fin du délai de paiement}
         customer_id: {type: integer}
         customer_name: {type: string}
         items_count: {type: integer}
@@ -405,6 +480,19 @@ components:
         customer_name: {type: string}
         items: {type: array, items: {type: object, properties: {product_id: {type: integer}, product_name: {type: string}, quantity: {type: integer}, unit_price_cents: {type: integer}}}}
         saga: {type: array, items: {type: object, properties: {step: {type: string}, outcome: {enum: [OK, FAILED, COMPENSATED]}, detail: {type: [string, 'null']}, at: {type: string, format: date-time}}}}
+    Alert:
+      type: object
+      properties:
+        id: {type: string, format: uuid}
+        type: {type: string}
+        severity: {enum: [info, warning, critical]}
+        title: {type: string}
+        message: {type: string}
+        source: {type: string, description: Service qui a émis l'événement}
+        occurred_at: {type: string, format: date-time, description: Heure de l'événement}
+        detected_at: {type: string, format: date-time, description: Heure de détection par Spark}
+        resolved_at: {type: [string, 'null'], format: date-time}
+        details: {type: object}
     StockLine:
       type: object
       properties:

@@ -14,3 +14,12 @@ datasources:
     access: proxy
     url: http://tempo:3200
     editable: false
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      derivedFields:          # un clic sur trace_id ouvre la trace dans Tempo
+        - {name: Trace, matcherRegex: '"trace_?[iI]d": ?"(\w+)"', url: '$${__value.raw}', datasourceUid: tempo}

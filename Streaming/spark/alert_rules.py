@@ -10,12 +10,15 @@ from typing import Any
 class AlertPolicy:
     order_spike_count: int
     cart_abandoned_minutes: int
+    warehouse_fill_pct: int = 90
 
     def __post_init__(self) -> None:
         if self.order_spike_count < 1:
             raise ValueError("order_spike_count must be positive")
         if self.cart_abandoned_minutes < 1:
             raise ValueError("cart_abandoned_minutes must be positive")
+        if not 1 <= self.warehouse_fill_pct <= 100:
+            raise ValueError("warehouse_fill_pct must be between 1 and 100")
 
 
 _REASONS = {
@@ -67,9 +70,10 @@ def stock_alert(event: dict[str, Any]) -> dict[str, Any] | None:
     return {
         "type": "stock_nearout",
         "severity": "critical" if available == 0 else "warning",
-        "title": "Stock proche de la rupture",
+        "title": "Rupture de stock" if available == 0 else "Stock bas",
         "message": f"Produit {product_id}, entrepôt {warehouse_id} : "
-        f"{available} unité(s) disponible(s), seuil de réapprovisionnement {threshold}.",
+        + ("plus aucune unité disponible" if available == 0 else f"{available} unité(s) disponible(s)")
+        + f", seuil de réapprovisionnement {threshold}.",
         "source": event["source"],
         "occurred_at": event["occurred_at"],
         "details": {
@@ -82,7 +86,7 @@ def stock_alert(event: dict[str, Any]) -> dict[str, Any] | None:
     }
 
 
-def warehouse_alert(event: dict[str, Any], limit_pct: float = 90.0) -> dict[str, Any] | None:
+def warehouse_alert(event: dict[str, Any], limit_pct: float) -> dict[str, Any] | None:
     payload = event["payload"]
     rate, warehouse_id = payload.get("fill_rate_pct"), payload.get("warehouse_id")
     if not isinstance(rate, (int, float)) or not isinstance(warehouse_id, int):
@@ -92,12 +96,12 @@ def warehouse_alert(event: dict[str, Any], limit_pct: float = 90.0) -> dict[str,
     name = payload.get("name") or f"Entrepôt {warehouse_id}"
     return {
         "type": "warehouse_saturation",
-        "severity": "critical" if rate >= 98 else "warning",
+        "severity": "critical" if rate >= (limit_pct + 100) / 2 else "warning",
         "title": "Entrepôt presque plein",
         "message": f"{name} est rempli à {rate:g} % (limite : {limit_pct:g} %).",
         "source": event["source"],
         "occurred_at": event["occurred_at"],
-        "details": {"warehouse_id": warehouse_id, "fill_rate_pct": rate},
+        "details": {"warehouse_id": warehouse_id, "fill_rate_pct": rate, "threshold": limit_pct},
     }
 
 
@@ -123,6 +127,7 @@ def payment_alert(event: dict[str, Any]) -> dict[str, Any] | None:
             "order_id": order_id,
             "failure_reason": failure_reason,
             "amount_cents": payload.get("amount_cents"),
+            **({"user_id": payload["user_id"]} if payload.get("user_id") else {}),
         },
     }
 
@@ -173,6 +178,8 @@ def cart_abandonment_alert(
     session_id: str,
     source: str,
     last_cart_at: datetime,
+    user_id: str | None = None,
+    threshold_minutes: int | None = None,
 ) -> dict[str, Any]:
     if not session_id:
         raise ValueError("session_id is required")
@@ -180,10 +187,11 @@ def cart_abandonment_alert(
     return {
         "type": "cart_abandoned",
         "severity": "info",
-        "title": "Panier potentiellement abandonné",
+        "title": "Panier abandonné",
         "message": "Un client a rempli son panier sans passer commande.",
         "source": source,
         "occurred_at": occurred_at,
-        "details": {"session_id": session_id, "last_cart_at": occurred_at.isoformat()},
+        "details": {"session_id": session_id, "last_cart_at": occurred_at.isoformat(), "threshold_minutes": threshold_minutes,
+                    **({"user_id": user_id} if user_id else {})},
         "dedupe_key": f"cart_abandoned:{session_id}:{occurred_at.isoformat()}",
     }

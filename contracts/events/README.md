@@ -70,9 +70,12 @@ Ce sont les champs que Spark lit pour les ventes.
 { "order_id": 42, "status": "PAID", "total_cents": 1598, "currency": "EUR",
   "items": [ { "product_id": 1, "quantity": 2, "unit_price_cents": 799 } ] }
 
-// order_failed (paiement refusé), order_cancelled (stock insuffisant ou service arrêté)
+// order_status_changed : AWAITING_PAYMENT (stock réservé), PREPARING, DELIVERED
+// order_failed (paiement refusé), order_cancelled (stock insuffisant, annulation, délai de paiement dépassé, service arrêté)
 { "order_id": 42, "status": "CANCELLED", "reason": "INSUFFICIENT_STOCK" }
 ```
+
+Pour les alertes personnelles, `payment_failed`, `cart_item_added` et `checkout_started` portent aussi `user_id` : l'identifiant technique du client, jamais son nom ni son email.
 
 ## 6. Stratégie d'évolution
 

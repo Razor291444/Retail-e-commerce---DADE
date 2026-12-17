@@ -5,6 +5,7 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import type { MainTabsParamList, RootStackParamList } from "./types";
 import { LoginScreen } from "../screens/auth/LoginScreen";
+import { AlertsScreen } from "../screens/AlertsScreen";
 import { QrScanScreen } from "../screens/MoreScreens";
 import { CatalogScreen } from "../screens/catalog/CatalogScreen";
 import { ProductDetailScreen } from "../screens/catalog/ProductDetailScreen";
@@ -61,10 +62,11 @@ function MainTabs() {
         tabBarLabelStyle: { fontSize: 10, fontWeight: '600' },
       }}
     >
-      <Tabs.Screen name="Catalog" component={CatalogScreen} options={{ title: 'Catalogue', tabBarLabel: 'Marché', tabBarIcon: ({ focused }) => <Image source={require("../../assets/navigation/home.png")} style={{ width: 25, height: 25, opacity: focused ? 1 : 0.62 }} accessibilityLabel="Marché" /> }} />
+      <Tabs.Screen name="Catalog" component={CatalogScreen} options={{ title: 'Catalogue', tabBarLabel: 'Catalogue', tabBarIcon: ({ focused }) => <Image source={require("../../assets/navigation/home.png")} style={{ width: 25, height: 25, opacity: focused ? 1 : 0.62 }} accessibilityLabel="Catalogue" /> }} />
       <Tabs.Screen name="Scan" component={QrScanScreen} options={{ title: 'Scanner', tabBarLabel: 'Scanner', tabBarIcon: ({ focused }) => <Image source={require("../../assets/navigation/qr.png")} style={{ width: 25, height: 25, opacity: focused ? 1 : 0.62 }} accessibilityLabel="Scanner QR" /> }} />
       <Tabs.Screen name="Cart" component={CartScreen} options={{ title: 'Panier', tabBarLabel: 'Panier', tabBarIcon: ({ focused }) => <Image source={require("../../assets/navigation/cart.png")} style={{ width: 25, height: 25, opacity: focused ? 1 : 0.62 }} accessibilityLabel="Panier" /> }} />
       <Tabs.Screen name="Orders" component={OrdersListScreen} options={{ title: 'Commandes', tabBarLabel: 'Commandes', tabBarIcon: ({ focused }) => <Image source={require("../../assets/navigation/orders.png")} style={{ width: 25, height: 25, opacity: focused ? 1 : 0.62 }} accessibilityLabel="Commandes" /> }} />
+      <Tabs.Screen name="Alerts" component={AlertsScreen} options={{ title: 'Alertes', tabBarLabel: 'Alertes', tabBarIcon: ({ focused }) => <Image source={require("../../assets/navigation/alerts.png")} style={{ width: 25, height: 25, opacity: focused ? 1 : 0.62 }} accessibilityLabel="Alertes" /> }} />
     </Tabs.Navigator>
   );
 }
@@ -85,8 +87,8 @@ export function AppNavigator() {
           <>
             <Root.Screen name="MainTabs" component={MainTabs} options={{ headerShown: false }} />
             <Root.Screen name="ProductDetail" component={ProductDetailScreen} options={{ title: 'Fiche produit' }} />
-            <Root.Screen name="Checkout" component={CheckoutScreen} options={{ title: 'Paiement' }} />
-            <Root.Screen name="OrderTracking" component={OrderTrackingScreen} options={{ title: 'Suivi de commande' }} />
+            <Root.Screen name="Checkout" component={CheckoutScreen} options={{ title: 'Confirmation' }} />
+            <Root.Screen name="OrderTracking" component={OrderTrackingScreen} options={({ route }) => ({ title: `Commande n° ${route.params.orderId}` })} />
           </>
         ) : (
           <Root.Screen name="Login" component={LoginScreen} options={{ title: 'Connexion' }} />

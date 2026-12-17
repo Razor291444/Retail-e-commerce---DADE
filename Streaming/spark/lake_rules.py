@@ -29,7 +29,7 @@ SOURCES = (
     Source("orders", "id", "Commandes et leur statut", "PostgreSQL orders.orders", "Équipe Commandes", incremental="updated_at",
            rules={"total positif": "total_cents >= 0", "devise EUR": "currency = 'EUR'",
                   "date plausible": "created_at <= current_timestamp() + INTERVAL 5 MINUTES",
-                  "statut connu": "status IN ('PENDING','PAID','PREPARING','PAYMENT_FAILED','DELIVERED','CANCELLED')"}),
+                  "statut connu": "status IN ('PENDING','AWAITING_PAYMENT','PAID','PREPARING','PAYMENT_FAILED','DELIVERED','CANCELLED')"}),
     Source("order_items", "id", "Lignes de commande, prix au moment de l'achat", "PostgreSQL orders.order_items", "Équipe Commandes",
            rules={"quantité positive": "quantity > 0", "prix positif": "unit_price_cents >= 0"}),
     Source("payments", "id", "Paiements acceptés et refusés", "PostgreSQL payments.payments", "Équipe Paiement", incremental="updated_at",

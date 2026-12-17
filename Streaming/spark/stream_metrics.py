@@ -31,6 +31,8 @@ STREAM_ALERTS = Counter(
     "Business alerts persisted by alert type.",
     ("alert_type",),
 )
+for _kind in ("stock_nearout", "payment_failed", "order_spike", "cart_abandoned", "warehouse_saturation"):
+    STREAM_ALERTS.labels(_kind)      # visible à 0, sinon la première alerte n'est pas comptée
 STREAM_LAG = Gauge(
     "remarket_stream_kafka_lag_messages",
     "Maximum Kafka offsets behind the latest broker offset.",
@@ -76,7 +78,7 @@ class JsonLogFormatter(logging.Formatter):
             "trace_id": f"{span_context.trace_id:032x}" if span_context.is_valid else None,
             "span_id": f"{span_context.span_id:016x}" if span_context.is_valid else None,
         }
-        for field in ("query", "batch_id", "rows", "lag", "watermark", "error"):
+        for field in ("query", "batch_id", "rows", "lag", "watermark", "error", "alert_type", "severity"):
             value = getattr(record, field, None)
             if value is not None:
                 entry[field] = value

@@ -242,6 +242,7 @@ def generate_catalog(args: argparse.Namespace, now: datetime) -> list[dict[str, 
     """Documents conformes au validator de mongo_init.js ; image_url identique partout."""
     rng = random.Random(f"{args.seed}:catalog")
     used: set[str] = set()
+    sold: set[tuple[str, str]] = set()      # même nom et même marque = doublon à l'écran
     docs = []
     for i in range(args.products):
         group, sub, bases, variants, macros, nova, ingredients, allergens = rng.choice(TAXONOMY)
@@ -261,12 +262,20 @@ def generate_catalog(args: argparse.Namespace, now: datetime) -> list[dict[str, 
             "categories": [f"en:{group}", f"en:{sub}"],
             "nutriments": nutriments,
         }
+        name = " ".join(p for p in (base, qualifier, variant) if p)[:200]
+        brand = rng.choice(BRANDS)
+        free = [b for b in BRANDS if (name, b) not in sold]
+        if not free:
+            name, free = f"{name} n° {i + 1}", list(BRANDS)
+        if brand not in free:
+            brand = rng.choice(free)
+        sold.add((name, brand))
         docs.append({
             "product_id": args.start_product_id + i,
             "barcode": _ean13(rng, used),
             "seller_id": None,
-            "name": " ".join(p for p in (base, qualifier, variant) if p)[:200],
-            "brand": rng.choice(BRANDS),
+            "name": name,
+            "brand": brand,
             "category": group,
             "subcategory": sub,
             "price_cents": int(rng.triangular(low, high, low + (high - low) * 0.25)) // 10 * 10 + 9,

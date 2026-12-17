@@ -75,9 +75,10 @@ export const LoginScreen: React.FC = () => {
         )}
 
         <View style={styles.formFields}>
-          <TextField label="Email" autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} />
-          <TextField label="Mot de passe" secureTextEntry revealable value={password} onChangeText={setPassword} />
-          <Button label="Se connecter" loading={loading} onPress={handlePasswordLogin} style={styles.action} />
+          <Text style={{ color: theme.muted, fontSize: 12 }}><Text style={{ color: theme.bad }}>*</Text> Champ obligatoire</Text>
+          <TextField label="Email" required autoCapitalize="none" keyboardType="email-address" value={email} onChangeText={setEmail} />
+          <TextField label="Mot de passe" required secureTextEntry revealable value={password} onChangeText={setPassword} />
+          <Button label="Se connecter" loading={loading} disabled={!email.trim() || !password} onPress={handlePasswordLogin} style={styles.action} />
         </View>
       </View>
     </SafeAreaView>

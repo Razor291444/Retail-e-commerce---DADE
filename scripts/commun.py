@@ -46,8 +46,11 @@ def products(token, limit=40):
     return [{**p, "stock": stock.get(p["productId"], 0)} for p in body["data"]["products"]["items"] if stock.get(p["productId"], 0) > 25]
 
 
-def order(token, product, quantity=1, customer=9):
+def order(token, product, quantity=1, customer=9, card="accepted"):
+    """Commande puis paie avec une carte de test. card=None : la commande reste en attente de paiement."""
     started = time.time()
     status, body = call("POST", "/v1/orders", {"customer_id": customer, "items": [{"product_id": product["productId"], "quantity": quantity}]},
                         token, Idempotency_Key=str(uuid.uuid4()))
+    if status == 201 and card:
+        status, body = call("POST", f"/v1/orders/{body['id']}/payment", {"test_card": card}, token)
     return status, body, time.time() - started

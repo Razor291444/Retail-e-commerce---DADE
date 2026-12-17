@@ -1,14 +1,13 @@
 import { useState } from "react";
 import { api, productNames } from "../api";
 import type { PageProps } from "../App";
+import { KINDS, loadAlerts } from "./Alerts";
 import { ago, Card, Empty, euros, Kpi, Note, number, Pill, useLive, type Tone } from "../ui";
 
 interface Totals { orders_created: number; orders_confirmed: number; orders_failed: number; revenue_cents: number; average_basket_cents: number }
 interface Summary { today: Totals; yesterday_same_time: Totals; by_hour: { hour: number; orders: number; revenue_cents: number }[]; last_stream_update: string | null }
 interface StockLine { product_id: number; warehouse_id: number; warehouse_name?: string; available_quantity: number; reorder_threshold: number }
-interface Alerts { total: number; by_type: Record<string, number>; items: { id: string; type: string; severity: string; title: string; message: string; occurred_at: string; details: Record<string, number> }[] }
 
-const KINDS: Record<string, string> = { stock_nearout: "Stock", payment_failed: "Paiement", warehouse_saturation: "Entrepôt", order_spike: "Pic de commandes", cart_abandoned: "Panier" };
 
 function Trend({ now, before }: { now: number; before: number }) {
   if (!before) return <>pas de comparaison hier</>;
@@ -53,9 +52,9 @@ export function Overview({ go, can }: PageProps) {
   const [kind, setKind] = useState("");
   const summary = useLive(() => api<Summary>("/v1/dashboard/summary"), 5000);
   const stock = useLive(() => api<{ products: number; out_of_stock: number; low_stock: number; out_of_stock_rate_pct: number }>("/v1/inventory/summary"), 5000);
-  const alerts = useLive(() => api<Alerts>(`/v1/alerts?limit=30${kind ? `&type=${kind}` : ""}`), 5000, [kind]);
+  const alerts = useLive(() => loadAlerts(`limit=30${kind ? `&type=${kind}` : ""}`), 5000, [kind]);
   const low = useLive(async () => {
-    const lines = (await api<{ items: StockLine[] }>("/v1/inventory?low_stock=true&limit=8")).items;
+    const lines = (await api<{ items: StockLine[] }>("/v1/inventory?state=tension&limit=8")).items;
     if (!lines.length) return [];
     const ids = [...new Set(lines.map((l) => l.product_id))];
     const [names, sales] = await Promise.all([productNames(ids),
@@ -72,22 +71,22 @@ export function Overview({ go, can }: PageProps) {
         <Kpi label="Commandes payées aujourd'hui" value={s ? number(s.today.orders_confirmed) : "–"} detail={s && <Trend now={s.today.orders_confirmed} before={s.yesterday_same_time.orders_confirmed} />} onClick={can("admin", "analyst", "logistics") ? () => go("commandes") : undefined} />
         <Kpi label="Chiffre d'affaires" value={s ? euros(s.today.revenue_cents, 0) : "–"} detail={s && <Trend now={s.today.revenue_cents} before={s.yesterday_same_time.revenue_cents} />} onClick={can("admin", "analyst", "logistics") ? () => go("commandes") : undefined} />
         <Kpi label="Panier moyen" value={s ? euros(s.today.average_basket_cents) : "–"} detail={s && `${number(s.today.orders_failed)} commande(s) refusée(s)`} />
-        <Kpi label="Produits en rupture" value={i ? `${number(i.out_of_stock_rate_pct, 2)} %` : "–"} detail={i && `${i.out_of_stock} en rupture, ${i.low_stock} presque`} tone={i && i.out_of_stock_rate_pct > 2 ? "bad" : undefined} onClick={() => go("catalogue")} />
+        <Kpi label="Produits en rupture" value={i ? `${number(i.out_of_stock_rate_pct, 2)} %` : "–"} detail={i && `${i.out_of_stock} en rupture, ${i.low_stock} presque`} tone={i && i.out_of_stock_rate_pct > 2 ? "bad" : undefined} onClick={can("admin", "analyst", "logistics") ? () => go("logistique") : undefined} />
       </div>
       <div className="two">
         <div className="stack">
           {s ? <HourChart hours={s.by_hour} /> : <Card title="Commandes par heure"><Empty>Chargement...</Empty></Card>}
-          <Card title="Produits en tension de stock">
+          <Card title="Produits en tension de stock" aside={can("admin", "logistics") && <button className="link" onClick={() => go("logistique")}>Réapprovisionner</button>}>
             <Note>{low.error}</Note>
             <div className="scroll"><table>
               <thead><tr><th>Produit</th><th>Entrepôt</th><th className="num">Stock restant</th><th className="num">Ventes par heure</th><th>Statut</th></tr></thead>
               <tbody>{low.data?.map((l) => <tr key={`${l.product_id}-${l.warehouse_id}`}><td>{l.name}</td><td>{l.warehouse_name?.replace("Entrepôt ", "")}</td><td className="num">{l.available_quantity}</td><td className="num">{number(l.speed, 1)}</td>
-                <td>{l.available_quantity === 0 ? <Pill tone="bad">Rupture</Pill> : <Pill tone="warn">Bientôt vide</Pill>}</td></tr>)}</tbody>
+                <td>{l.available_quantity === 0 ? <Pill tone="bad">Rupture</Pill> : <Pill tone="warn">Stock bas</Pill>}</td></tr>)}</tbody>
             </table></div>
             {low.data?.length === 0 && <Empty>Aucun produit en tension.</Empty>}
           </Card>
         </div>
-        <Card title="Alertes en direct" aside={alerts.data && `${number(alerts.data.total)} active(s)`} className="alerts">
+        <Card title="Alertes en direct" aside={<button className="link" onClick={() => go("alertes")}>Tout voir</button>} className="alerts">
           <div className="chips">
             <button className={kind ? "" : "on"} onClick={() => setKind("")}>Toutes</button>
             {Object.entries(KINDS).filter(([k]) => k === kind || alerts.data?.by_type[k]).map(([k, label]) => <button key={k} className={k === kind ? "on" : ""} onClick={() => setKind(k)}>{label} {alerts.data?.by_type[k] ?? 0}</button>)}

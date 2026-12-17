@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import uuid
+import logging
 from typing import Any
+
+from prometheus_client import Gauge
 
 from common.database import pool
 from common.messaging import enqueue
 
 OUTBOX, TOPIC = "inventory.kafka_outbox", "inventory-events"
 DEFAULT_THRESHOLD = 10
+LOG = logging.getLogger("stock")
+PRODUCTS = Gauge("market_stock_products", "Produits en rupture ou sous leur seuil.", ("state",))
 
 
 class StockError(Exception):
@@ -121,6 +126,21 @@ def set_stock(product_id: int, warehouse_id: int | None, quantity: int, threshol
                                   (product_id, warehouse_id)).fetchone())
 
 
+def restock(product_id: int, warehouse_id: int, quantity: int, threshold: int | None, correlation_id: str | None = None) -> dict[str, Any]:
+    """Ajoute une livraison au stock. L'ajout est fait par la base : deux livraisons simultanées comptent toutes les deux."""
+    with pool.connection() as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(hashtext('warehouse'), %s)", (warehouse_id,))
+        _check_capacity(conn, warehouse_id, quantity)
+        if not conn.execute("UPDATE inventory.stock SET quantity = quantity + %s, reorder_threshold = COALESCE(%s, reorder_threshold), "
+                            "updated_at = now() WHERE product_id = %s AND warehouse_id = %s",
+                            (quantity, threshold, product_id, warehouse_id)).rowcount:
+            raise StockError(404, "NOT_FOUND", "Ce produit n'est pas stocké dans cet entrepôt.")
+        _stock_event(conn, product_id, warehouse_id, correlation_id)
+        line = _line(conn.execute(f"SELECT {LINE_COLUMNS} WHERE s.product_id = %s AND s.warehouse_id = %s", (product_id, warehouse_id)).fetchone())
+    LOG.info("stock_restocked", extra={"product_id": product_id, "warehouse_id": warehouse_id, "quantity": quantity})
+    return line
+
+
 def _upsert(conn, product_id: int, warehouse_id: int, quantity: int, threshold: int | None, correlation_id: str | None) -> None:
     if not conn.execute("SELECT 1 FROM inventory.warehouse WHERE id = %s", (warehouse_id,)).fetchone():
         raise StockError(404, "WAREHOUSE_NOT_FOUND", "Entrepôt inconnu.")
@@ -175,10 +195,15 @@ def _check_capacity(conn, warehouse_id: int, quantity: int) -> None:
         raise StockError(409, "WAREHOUSE_FULL", f"{row[1]} n'a plus que {row[0]} places.")
 
 
-def search(product_ids: list[int] | None, warehouse_id: int | None, low_only: bool, limit: int, offset: int) -> dict[str, Any]:
+AVAILABLE = "s.quantity - s.reserved_quantity"
+STATES = {"out": f" AND {AVAILABLE} = 0", "low": f" AND {AVAILABLE} > 0 AND {AVAILABLE} <= s.reorder_threshold",
+          "tension": f" AND {AVAILABLE} <= s.reorder_threshold", "ok": f" AND {AVAILABLE} > s.reorder_threshold"}
+
+
+def search(product_ids: list[int] | None, warehouse_id: int | None, state: str | None, limit: int, offset: int) -> dict[str, Any]:
     where = ("WHERE (%(ids)s::int[] IS NULL OR s.product_id = ANY(%(ids)s)) AND (%(warehouse)s::int IS NULL OR s.warehouse_id = %(warehouse)s)"
-             + (" AND s.quantity - s.reserved_quantity <= s.reorder_threshold" if low_only else ""))
-    order = "s.quantity - s.reserved_quantity, s.product_id" if low_only else "s.product_id, s.warehouse_id"
+             + STATES.get(state or "", ""))
+    order = "s.quantity - s.reserved_quantity, s.product_id" if state else "s.product_id, s.warehouse_id"
     values = {"ids": product_ids, "warehouse": warehouse_id, "limit": limit, "offset": offset}
     with pool.connection() as conn:
         total = conn.execute(f"SELECT count(*) FROM inventory.stock s {where}", values).fetchone()[0]
@@ -187,7 +212,7 @@ def search(product_ids: list[int] | None, warehouse_id: int | None, low_only: bo
 
 
 def product_stock(product_id: int) -> dict[str, Any] | None:
-    page = search([product_id], None, False, 100, 0)
+    page = search([product_id], None, None, 100, 0)
     if not page["items"]:
         return None
     return {"product_id": product_id, "available_quantity": sum(i["available_quantity"] for i in page["items"]),
@@ -208,7 +233,10 @@ def summary() -> dict[str, Any]:
             "SELECT count(*), count(*) FILTER (WHERE available = 0), count(*) FILTER (WHERE available > 0 AND available <= threshold) "
             "FROM (SELECT sum(quantity - reserved_quantity) AS available, max(reorder_threshold) AS threshold "
             "      FROM inventory.stock GROUP BY product_id) p").fetchone()
+        lines = conn.execute(f"SELECT count(*) FILTER (WHERE {AVAILABLE} = 0), count(*) FILTER (WHERE {AVAILABLE} > 0 AND "
+                             f"{AVAILABLE} <= s.reorder_threshold), count(*) FROM inventory.stock s").fetchone()
     return {"products": products, "out_of_stock": out, "low_stock": low,
+            "lines": {"out": lines[0], "low": lines[1], "total": lines[2]},
             "out_of_stock_rate_pct": round(100 * out / products, 2) if products else 0.0}
 
 
@@ -237,6 +265,9 @@ class WarehouseMonitor:
         self.last: dict[int, tuple] = {}
 
     def publish_changes(self) -> None:
+        totals = summary()
+        PRODUCTS.labels("out").set(totals["out_of_stock"])
+        PRODUCTS.labels("low").set(totals["low_stock"])
         for warehouse in warehouses():
             state = (warehouse["stored_units"], warehouse["capacity_units"])
             if self.last.get(warehouse["id"]) == state:

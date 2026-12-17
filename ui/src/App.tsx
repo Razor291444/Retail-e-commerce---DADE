@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { currentSession, login, logout, whenSessionExpires, type Role, type Session } from "./api";
+import { api, currentSession, login, logout, whenSessionExpires, type Role, type Session } from "./api";
 import { Access } from "./pages/Access";
+import { Alerts, type AlertPage } from "./pages/Alerts";
 import { Catalog } from "./pages/Catalog";
+import { DataLake } from "./pages/DataLake";
 import { Logistics } from "./pages/Logistics";
 import { Observability } from "./pages/Observability";
 import { Orders } from "./pages/Orders";
 import { Overview } from "./pages/Overview";
-import { messageOf, Note } from "./ui";
+import { Field, messageOf, Note, Required, useLive } from "./ui";
 
 export interface PageProps { roles: Role[]; can: (...roles: Role[]) => boolean; go: (tab: string, search?: string) => void; search: string }
 
@@ -15,7 +17,9 @@ const TABS: { id: string; label: string; hint: string; roles: Role[]; page: (pro
   { id: "vue", label: "Vue d'ensemble", hint: "Les chiffres du jour, calculés en direct", roles: STAFF, page: Overview },
   { id: "commandes", label: "Commandes", hint: "Chaque commande, du stock au paiement", roles: ["admin", "analyst", "logistics", "customer"], page: Orders },
   { id: "catalogue", label: "Catalogue", hint: "Les produits, leur prix et leur stock", roles: [...STAFF, "customer"], page: Catalog },
-  { id: "logistique", label: "Logistique", hint: "Entrepôts et données de l'entreprise", roles: ["admin", "analyst", "logistics"], page: Logistics },
+  { id: "logistique", label: "Stock & entrepôts", hint: "Les ruptures, les livraisons et la place disponible", roles: ["admin", "analyst", "logistics"], page: Logistics },
+  { id: "alertes", label: "Alertes", hint: "Détectées en direct par Spark à partir des événements Kafka", roles: [...STAFF, "customer"], page: Alerts },
+  { id: "donnees", label: "Data Lake", hint: "Les données de l'entreprise, de la source à l'analyse", roles: ["admin", "analyst", "logistics"], page: DataLake },
   { id: "observabilite", label: "Observabilité", hint: "L'état de chaque service", roles: ["admin", "analyst"], page: Observability },
   { id: "acces", label: "Accès & rôles", hint: "Qui peut faire quoi", roles: ["admin"], page: Access },
 ];
@@ -38,8 +42,9 @@ function Login({ onLogin }: { onLogin: (session: Session) => void }) {
       <form onSubmit={submit}>
         <div className="brand"><Logo /> Market</div>
         <h1>Connexion</h1>
-        <label>Email<input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus /></label>
-        <label>Mot de passe<input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></label>
+        <Required />
+        <Field label="Email" required><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required autoFocus /></Field>
+        <Field label="Mot de passe" required><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></Field>
         <Note>{error}</Note>
         <button className="primary" disabled={busy}>{busy ? "Connexion..." : "Se connecter"}</button>
       </form>
@@ -48,6 +53,12 @@ function Login({ onLogin }: { onLogin: (session: Session) => void }) {
 }
 
 const Logo = () => <svg viewBox="0 0 32 32" width="26" aria-hidden><rect width="32" height="32" rx="8" fill="#2563EB" /><path d="M8 23V10l8 7 8-7v13" fill="none" stroke="#fff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+
+/** Nombre d'alertes en cours, visible depuis toutes les pages. */
+function AlertBadge() {
+  const { data } = useLive(() => api<AlertPage>("/v1/alerts?limit=1"), 10_000);
+  return data?.total ? <b className="badge" aria-label={`${data.total} en cours`}>{data.total > 99 ? "99+" : data.total}</b> : null;
+}
 
 export function App() {
   const [session, setSession] = useState(currentSession);
@@ -75,7 +86,7 @@ export function App() {
             return (
               <button key={tab.id} disabled={!open} className={tab === current ? "active" : ""} aria-current={tab === current ? "page" : undefined}
                 title={open ? undefined : "Votre rôle n'a pas accès à cette page"} onClick={() => go(tab.id)}>
-                {tab.label}{!open && <small>403</small>}
+                {tab.label}{!open && <small>403</small>}{open && tab.id === "alertes" && <AlertBadge />}
               </button>
             );
           })}

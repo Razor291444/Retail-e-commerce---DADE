@@ -15,6 +15,7 @@ import { theme } from "../../theme/tokens";
 interface TextFieldProps extends TextInputProps {
   label: string;
   hint?: string;
+  required?: boolean;
   error?: string;
   revealable?: boolean;
   containerStyle?: StyleProp<ViewStyle>;
@@ -26,6 +27,7 @@ export function TextField({
   containerStyle,
   error,
   hint,
+  required = false,
   inputStyle,
   label,
   revealable = false,
@@ -38,7 +40,7 @@ export function TextField({
   const description = error || hint;
   return (
     <View style={[styles.container, containerStyle]}>
-      <Text style={styles.label}>{label}</Text>
+      <Text style={styles.label}>{label}{required ? <Text style={{ color: theme.bad }}> *</Text> : null}</Text>
       <View
         style={[
           styles.inputRow,

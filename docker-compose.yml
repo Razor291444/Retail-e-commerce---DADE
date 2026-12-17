@@ -4,7 +4,7 @@ name: market
 
 x-logging: &logging
   driver: json-file
-  options: {max-size: "10m", max-file: "3"}
+  options: {max-size: "10m", max-file: "3", labels: "com.docker.compose.service,com.docker.compose.project"}
 
 x-python-env: &python-env
   AUTH_JWKS_URL: http://auth-service:8005/.well-known/jwks.json
@@ -289,6 +289,7 @@ services:
       DATABASE_URL: postgresql://orders_svc:${ORDERS_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       SERVICE_ACCOUNT_EMAIL: *service-email
       SERVICE_ACCOUNT_PASSWORD: ${SERVICE_ACCOUNT_PASSWORD}
+      ORDER_PAYMENT_WINDOW_MINUTES: ${ORDER_PAYMENT_WINDOW_MINUTES:-10}     # moins que les 15 min de réservation du stock
     depends_on:
       seed: {condition: service_completed_successfully}
 
@@ -317,6 +318,7 @@ services:
       ANALYTICS_DATABASE_URL: postgresql://analytics_svc:${ANALYTICS_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
       ALERT_ORDER_SPIKE_COUNT: ${ALERT_ORDER_SPIKE_COUNT:-30}
       ALERT_CART_ABANDON_MINUTES: ${ALERT_CART_ABANDON_MINUTES:-30}
+      ALERT_WAREHOUSE_FILL_PCT: ${ALERT_WAREHOUSE_FILL_PCT:-90}
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
       OTEL_TRACES_SAMPLER_ARG: "0.1"
     volumes: ["spark-checkpoints:/checkpoints"]
@@ -404,11 +406,25 @@ services:
     restart: unless-stopped
     logging: *logging
 
+  loki:
+    image: grafana/loki:3.4.2
+    command: ["-config.file=/etc/loki.yml"]
+    volumes:
+      - ./infrastructure/observability/loki.yml:/etc/loki.yml:ro
+      - loki-data:/loki
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.120.0
     command: ["--config=/etc/otel-collector.yml"]
-    volumes: ["./infrastructure/observability/otel-collector.yml:/etc/otel-collector.yml:ro"]
-    mem_limit: 128m
+    user: "0"                   # les journaux de Docker ne sont lisibles que par root
+    volumes:
+      - ./infrastructure/observability/otel-collector.yml:/etc/otel-collector.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - otel-data:/var/lib/otelcol
+    mem_limit: 320m
     restart: unless-stopped
     logging: *logging
 
@@ -423,3 +439,5 @@ volumes:
   prometheus-data:
   grafana-data:
   tempo-data:
+  loki-data:
+  otel-data:

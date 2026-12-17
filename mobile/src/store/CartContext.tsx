@@ -2,20 +2,20 @@ import React, { createContext, ReactNode, useContext, useMemo, useState } from "
 import type { CartItem, Product } from "../types/models";
 import { calculateCartTotalCents } from "../utils/format";
 
-type CartContextValue = { items: CartItem[]; mode: "B2C" | "B2B"; setMode: (mode: "B2C" | "B2B") => void; add: (product: Product) => void; setQuantity: (productId: number, quantity: number) => void; clear: () => void; totalCents: number; };
+type CartContextValue = { items: CartItem[]; mode: "B2C" | "B2B"; setMode: (mode: "B2C" | "B2B") => void; add: (product: Product, quantity?: number) => void; setQuantity: (productId: number, quantity: number) => void; clear: () => void; totalCents: number; };
 const CartContext = createContext<CartContextValue | null>(null);
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
   const [mode, setMode] = useState<"B2C" | "B2B">("B2C");
-  function add(product: Product) {
+  function add(product: Product, quantity = 1) {
     setItems((current) => {
       const existing = current.find((item) => item.product.productId === product.productId);
-      const nextQuantity = (existing?.quantity ?? 0) + 1;
+      const nextQuantity = (existing?.quantity ?? 0) + quantity;
       if (product.stockQuantity !== undefined && nextQuantity > product.stockQuantity) return current;
       return existing
         ? current.map((item) => item.product.productId === product.productId ? { ...item, product, quantity: nextQuantity, mode } : item)
-        : [...current, { product, quantity: 1, mode }];
+        : [...current, { product, quantity, mode }];
     });
   }
   function setQuantity(productId: number, quantity: number) {

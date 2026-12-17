@@ -35,6 +35,11 @@ async def recovery_loop() -> None:
         try:
             for order_id in await asyncio.to_thread(repository.unfinished, UNFINISHED_AFTER_SECONDS):
                 await saga.recover(order_id, str(uuid.uuid4()))
+            for order_id in await asyncio.to_thread(repository.unpaid):
+                try:
+                    await saga.cancel(order_id, "PAYMENT_EXPIRED", str(uuid.uuid4()))
+                except SagaError as exc:         # payée ou annulée entre-temps, ou Stock arrêté : on continue
+                    LOG.info("expiry_postponed", extra={"order_id": order_id, "reason": exc.code})
         except Exception:
             LOG.exception("recovery_failed")
 
@@ -77,6 +82,11 @@ class OrderRequest(BaseModel):
         return [Line(product_id=p, quantity=q) for p, q in sorted(quantities.items())]
 
 
+class PaymentRequest(BaseModel):
+    """Aucune donnée bancaire : le paiement est simulé avec une carte de test."""
+    test_card: Literal["accepted", "refused"] = "accepted"
+
+
 class StatusRequest(BaseModel):
     status: Literal["PREPARING", "DELIVERED"]
 
@@ -87,6 +97,7 @@ def is_staff(claims: dict[str, Any]) -> bool:
 
 def visible(order: dict[str, Any], claims: dict[str, Any]) -> dict[str, Any]:
     """RGPD : l'analyste travaille sans donnée nominative."""
+    order.pop("customer_subject", None)
     if not {ADMIN, LOGISTICS, SERVICE, "customer"}.intersection(claims["roles"]):
         order["customer_name"] = f"Client n° {order['customer_id']}"
     return order
@@ -128,12 +139,12 @@ async def create_order(body: OrderRequest, response: Response, idempotency_key: 
     if replay:
         response.status_code = 200      # même clé : on rend la commande déjà créée
     else:
-        await saga.run(order_id, request_id)
+        await saga.reserve(order_id, request_id)
     return visible(await asyncio.to_thread(repository.get, order_id), claims)
 
 
 @app.get("/v1/orders")
-def list_orders(status: Literal["PENDING", "PAID", "PREPARING", "DELIVERED", "PAYMENT_FAILED", "CANCELLED"] | None = None,
+def list_orders(status: Literal["PENDING", "AWAITING_PAYMENT", "PAID", "PREPARING", "DELIVERED", "PAYMENT_FAILED", "CANCELLED"] | None = None,
                 search: str | None = Query(default=None, max_length=100), limit: int = Query(default=25, ge=1, le=100),
                 offset: int = Query(default=0, ge=0, le=100_000), claims: dict = allow("GET", "/v1/orders")):
     subject = None if is_staff(claims) else uuid.UUID(claims["sub"])
@@ -144,10 +155,29 @@ def list_orders(status: Literal["PENDING", "PAID", "PREPARING", "DELIVERED", "PA
 
 @app.get("/v1/orders/{order_id}")
 def get_order(order_id: int, claims: dict = allow("GET", "/v1/orders/{id}")):
+    return visible(owned(order_id, claims), claims)
+
+
+def owned(order_id: int, claims: dict[str, Any]) -> dict[str, Any]:
+    """La commande, si elle existe et si la personne a le droit de la voir."""
     order = repository.get(order_id, None if is_staff(claims) else uuid.UUID(claims["sub"]))
     if order is None:
         raise HTTPException(404, {"code": "NOT_FOUND", "message": "Commande introuvable."})
-    return visible(order, claims)
+    return order
+
+
+@app.post("/v1/orders/{order_id}/payment")
+async def pay_order(order_id: int, body: PaymentRequest, claims: dict = allow("POST", "/v1/orders/{id}/payment")):
+    await asyncio.to_thread(owned, order_id, claims)
+    await saga.pay(order_id, body.test_card, current_request_id())
+    return visible(await asyncio.to_thread(repository.get, order_id), claims)
+
+
+@app.post("/v1/orders/{order_id}/cancel")
+async def cancel_order(order_id: int, claims: dict = allow("POST", "/v1/orders/{id}/cancel")):
+    await asyncio.to_thread(owned, order_id, claims)
+    await saga.cancel(order_id, "CUSTOMER_CANCELLED" if not is_staff(claims) else "STAFF_CANCELLED", current_request_id())
+    return visible(await asyncio.to_thread(repository.get, order_id), claims)
 
 
 @app.patch("/v1/orders/{order_id}/status")

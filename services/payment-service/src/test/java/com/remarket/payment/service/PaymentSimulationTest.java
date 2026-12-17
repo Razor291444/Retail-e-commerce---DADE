@@ -42,7 +42,7 @@ class PaymentSimulationTest {
         ReflectionTestUtils.setField(service, "simulationEnabled", true);
         ReflectionTestUtils.setField(service, "activeProfiles", "test");
         return service.create(
-                new PaymentRequest(UUID.randomUUID(), 100L, outcome),
+                new PaymentRequest(UUID.randomUUID(), 100L, outcome, null),
                 "key-" + outcome,
                 "request");
     }

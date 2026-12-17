@@ -34,10 +34,12 @@ KAFKA = os.environ.get("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092")
 TOPICS = "orders-events,inventory-events,payments-events,clickstream-events"
 CHECKPOINTS = os.environ.get("CHECKPOINT_DIR", "/checkpoints")
 WATERMARK = os.environ.get("ALERT_WATERMARK_DELAY", "2 minutes")
-POLICY = AlertPolicy(
-    order_spike_count=int(os.environ["ALERT_ORDER_SPIKE_COUNT"]),
-    cart_abandoned_minutes=int(os.environ["ALERT_CART_ABANDON_MINUTES"]),
-)
+# Valeurs de départ (.env). Ensuite, la table analytics.alert_settings fait foi.
+INITIAL_SETTINGS = {
+    "order_spike_count": int(os.environ["ALERT_ORDER_SPIKE_COUNT"]),
+    "cart_abandoned_minutes": int(os.environ["ALERT_CART_ABANDON_MINUTES"]),
+    "warehouse_fill_pct": int(os.environ["ALERT_WAREHOUSE_FILL_PCT"]),
+}
 SWEEP_SECONDS = int(os.environ.get("ALERT_SWEEP_INTERVAL_SECONDS", "10"))
 if SWEEP_SECONDS < 1:
     raise ValueError("ALERT_SWEEP_INTERVAL_SECONDS must be positive")
@@ -60,6 +62,12 @@ INSERT INTO analytics.quarantine_events (topic, kafka_partition, kafka_offset, r
 VALUES (%s, %s, %s, %s, %s)
 ON CONFLICT (topic, kafka_partition, kafka_offset) DO NOTHING
 """
+
+
+def _load_policy(conn: psycopg.Connection) -> AlertPolicy:
+    """Relue à chaque lot : un seuil changé sur le site s'applique en quelques secondes, sans redémarrage."""
+    stored = dict(conn.execute("SELECT key, value FROM analytics.alert_settings").fetchall())
+    return AlertPolicy(**{key: stored.get(key, default) for key, default in INITIAL_SETTINGS.items()})
 
 
 def _event_from_row(row: Any) -> dict[str, Any]:
@@ -111,6 +119,7 @@ def _record_alert(conn: psycopg.Connection, candidate: dict[str, Any], dedupe_ke
         ),
     ).fetchone()
     if inserted:
+        LOG.warning("alert_created: %s", candidate["title"], extra={"alert_type": candidate["type"], "severity": candidate["severity"]})
         STREAM_ALERTS.labels(candidate["type"]).inc()
         return True
     return False
@@ -133,8 +142,8 @@ def _open_or_close(conn: psycopg.Connection, entity_key: str, occurred_at: Any, 
         _record_alert(conn, candidate, f"{entity_key}:{generation}")
     elif candidate is not None:     # toujours en alerte : on met le message à jour
         conn.execute(
-            "UPDATE analytics.alerts SET severity = %s, message = %s, details = %s::jsonb WHERE dedupe_key = %s",
-            (candidate["severity"], candidate["message"], json.dumps(candidate["details"]), f"{entity_key}:{generation}"),
+            "UPDATE analytics.alerts SET severity = %s, title = %s, message = %s, details = %s::jsonb WHERE dedupe_key = %s",
+            (candidate["severity"], candidate["title"], candidate["message"], json.dumps(candidate["details"]), f"{entity_key}:{generation}"),
         )
     elif active:
         conn.execute(
@@ -152,12 +161,12 @@ def _process_stock_event(conn: psycopg.Connection, event: dict[str, Any]) -> Non
     _open_or_close(conn, f"stock_nearout:{payload['product_id']}:{payload['warehouse_id']}", event["occurred_at"], candidate)
 
 
-def _process_warehouse_event(conn: psycopg.Connection, event: dict[str, Any]) -> None:
-    candidate = warehouse_alert(event)
+def _process_warehouse_event(conn: psycopg.Connection, event: dict[str, Any], policy: AlertPolicy) -> None:
+    candidate = warehouse_alert(event, policy.warehouse_fill_pct)
     _open_or_close(conn, f"warehouse_saturation:{event['payload']['warehouse_id']}", event["occurred_at"], candidate)
 
 
-def _process_order_event(conn: psycopg.Connection, event: dict[str, Any]) -> None:
+def _process_order_event(conn: psycopg.Connection, event: dict[str, Any], policy: AlertPolicy) -> None:
     if event["event_type"] != "order_created":
         return
     occurred_at = event["occurred_at"]
@@ -171,9 +180,11 @@ def _process_order_event(conn: psycopg.Connection, event: dict[str, Any]) -> Non
         """,
         (minute, minute),
     ).fetchone()[0]
-    candidate = order_spike_alert(event["source"], count, POLICY.order_spike_count, minute)
-    if candidate:
-        _record_alert(conn, candidate, f"order_spike:{minute.isoformat()}")
+    candidate = order_spike_alert(event["source"], count, policy.order_spike_count, minute)
+    key = f"order_spike:{minute.isoformat()}"
+    if candidate and not _record_alert(conn, candidate, key):     # même minute : une seule alerte, au total à jour
+        conn.execute("UPDATE analytics.alerts SET message = %s, details = %s::jsonb WHERE dedupe_key = %s",
+                     (candidate["message"], json.dumps(candidate["details"]), key))
 
 
 def _process_cart_event(conn: psycopg.Connection, event: dict[str, Any]) -> None:
@@ -184,15 +195,20 @@ def _process_cart_event(conn: psycopg.Connection, event: dict[str, Any]) -> None
         raise ValueError(f"{event_type} requires payload.session_id or correlation_id")
 
     if event_type == "cart_item_added":
+        # Le client est revenu sur son panier : l'ancienne alerte n'a plus lieu d'être.
+        conn.execute("UPDATE analytics.alerts SET resolved_at = %s WHERE resolved_at IS NULL AND dedupe_key = "
+                     "(SELECT alert_dedupe_key FROM analytics.alert_cart_sessions WHERE session_id = %s AND last_cart_at <= %s)",
+                     (event["occurred_at"], str(session_id), event["occurred_at"]))
         conn.execute(
             """
             INSERT INTO analytics.alert_cart_sessions
                 (session_id, last_cart_at, source, checkout_started_at,
-                 abandonment_alerted, alert_dedupe_key)
-            VALUES (%s, %s, %s, NULL, false, NULL)
+                 abandonment_alerted, alert_dedupe_key, user_id)
+            VALUES (%s, %s, %s, NULL, false, NULL, %s)
             ON CONFLICT (session_id) DO UPDATE SET
                 last_cart_at=EXCLUDED.last_cart_at,
                 source=EXCLUDED.source,
+                user_id=EXCLUDED.user_id,
                 checkout_started_at=NULL,
                 abandonment_alerted=false,
                 alert_dedupe_key=NULL
@@ -202,6 +218,7 @@ def _process_cart_event(conn: psycopg.Connection, event: dict[str, Any]) -> None
                 str(session_id),
                 event["occurred_at"],
                 event["source"],
+                payload.get("user_id"),
             ),
         )
     elif event_type == "checkout_started":
@@ -229,6 +246,7 @@ def process_alert_batch(batch: DataFrame, batch_id: int) -> None:
     processed = 0
     quarantined = 0
     with psycopg.connect(DATABASE_URL) as conn:
+        policy = _load_policy(conn)
         for row in rows:
             try:
                 event = _event_from_row(row)
@@ -246,14 +264,14 @@ def process_alert_batch(batch: DataFrame, batch_id: int) -> None:
                 if event["topic"] == "inventory-events" and event["event_type"] == "stock_updated":
                     _process_stock_event(conn, event)
                 elif event["event_type"] == "warehouse_capacity_updated":
-                    _process_warehouse_event(conn, event)
+                    _process_warehouse_event(conn, event, policy)
                 elif event["topic"] == "payments-events" and event["event_type"] == "payment_failed":
                     candidate = payment_alert(event)
                     if candidate:
                         payment_id = event["payload"].get("payment_id") or event["payload"].get("order_id")
                         _record_alert(conn, candidate, f"payment_failed:{payment_id}")
                 elif event["topic"] == "orders-events":
-                    _process_order_event(conn, event)
+                    _process_order_event(conn, event, policy)
                 elif event["topic"] == "clickstream-events" and event["event_type"] in {
                     "cart_item_added",
                     "checkout_started",
@@ -295,19 +313,20 @@ def process_invalid_batch(batch: DataFrame, batch_id: int) -> None:
 def expire_abandoned_carts() -> int:
     created = 0
     with psycopg.connect(DATABASE_URL) as conn:
+        minutes = _load_policy(conn).cart_abandoned_minutes
         sessions = conn.execute(
             """
-            SELECT session_id, last_cart_at, source
+            SELECT session_id, last_cart_at, source, user_id
             FROM analytics.alert_cart_sessions
             WHERE NOT abandonment_alerted
               AND (checkout_started_at IS NULL OR checkout_started_at < last_cart_at)
               AND last_cart_at <= now() - (%s * interval '1 minute')
             FOR UPDATE SKIP LOCKED
             """,
-            (POLICY.cart_abandoned_minutes,),
+            (minutes,),
         ).fetchall()
-        for session_id, last_cart_at, source in sessions:
-            candidate = cart_abandonment_alert(session_id, source, last_cart_at)
+        for session_id, last_cart_at, source, user_id in sessions:
+            candidate = cart_abandonment_alert(session_id, source, last_cart_at, user_id, minutes)
             if _record_alert(conn, candidate, candidate["dedupe_key"]):
                 created += 1
             conn.execute(
@@ -334,7 +353,8 @@ def _cart_sweep_loop() -> None:
 
 def start_alert_stream(spark: SparkSession) -> None:
     with psycopg.connect(DATABASE_URL) as conn:
-        conn.execute("SELECT 1 FROM analytics.alerts LIMIT 0")
+        conn.cursor().executemany("INSERT INTO analytics.alert_settings(key, value) VALUES (%s, %s) ON CONFLICT DO NOTHING",
+                                  list(INITIAL_SETTINGS.items()))
 
     raw = (
         spark.readStream.format("kafka")

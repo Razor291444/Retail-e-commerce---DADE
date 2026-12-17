@@ -3,14 +3,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import unicodedata
 import uuid
+from datetime import timedelta
 from typing import Any
+
+from prometheus_client import Counter
 
 from common.database import pool
 from common.messaging import enqueue
 
 OUTBOX, TOPIC = "orders.kafka_outbox", "orders-events"
+# Plus court que la réservation du stock (15 min) : la commande est fermée avant que le stock ne soit rendu.
+PAYMENT_WINDOW = timedelta(minutes=int(os.getenv("ORDER_PAYMENT_WINDOW_MINUTES", "10")))
+LOG = logging.getLogger("orders")
+ORDERS = Counter("market_orders_total", "Commandes passées par chaque statut.", ("status",))
+for _status in ("CREATED", "AWAITING_PAYMENT", "PAID", "PAYMENT_FAILED", "CANCELLED", "PREPARING", "DELIVERED"):
+    ORDERS.labels(_status)
 
 
 class IdempotencyConflict(Exception):
@@ -74,6 +85,7 @@ def create(subject: uuid.UUID, customer_id: int | None, key: uuid.UUID, body_has
         enqueue(conn, OUTBOX, TOPIC, order_id, "order_created", {
             "order_id": order_id, "payment_reference": str(payment_reference), "total_cents": total, "currency": "EUR",
             "items": _event_items(lines)}, request_id, created_at)
+    ORDERS.labels("CREATED").inc()
     return order_id, False
 
 
@@ -89,6 +101,7 @@ def log_step(order_id: int, step: str, outcome: str, detail: str | None = None) 
 
 
 EVENT_BY_STATUS = {"PAID": "order_confirmed", "PAYMENT_FAILED": "order_failed", "CANCELLED": "order_cancelled",
+                   "AWAITING_PAYMENT": "order_status_changed",
                    "PREPARING": "order_status_changed", "DELIVERED": "order_status_changed"}
 
 
@@ -108,7 +121,10 @@ def change_status(order_id: int, expected: str, new: str, reason: str | None = N
                         "items": [{"product_id": i[0], "quantity": i[1], "unit_price_cents": i[2]} for i in items]}
         elif reason:
             payload["reason"] = reason
-        enqueue(conn, OUTBOX, TOPIC, order_id, EVENT_BY_STATUS[new], payload, request_id)
+        if new in EVENT_BY_STATUS:      # PENDING est un état de passage : pas d'événement
+            enqueue(conn, OUTBOX, TOPIC, order_id, EVENT_BY_STATUS[new], payload, request_id)
+            ORDERS.labels(new).inc()
+    LOG.info("order_status_changed", extra={"order_id": order_id, "status": new, "reason": reason})
     return True
 
 
@@ -116,7 +132,7 @@ def get(order_id: int, subject: uuid.UUID | None = None, with_saga: bool = True)
     with pool.connection() as conn:
         row = conn.execute(
             "SELECT o.id, o.status, o.total_cents, o.currency, o.created_at, o.updated_at, o.payment_reference, "
-            "       o.failure_reason, c.id, c.name "
+            "       o.failure_reason, c.id, c.name, c.auth_subject "
             "FROM orders.orders o JOIN orders.customers c ON c.id = o.customer_id "
             "WHERE o.id = %s AND (%s::uuid IS NULL OR c.auth_subject = %s)", (order_id, subject, subject)).fetchone()
         if row is None:
@@ -129,7 +145,8 @@ def get(order_id: int, subject: uuid.UUID | None = None, with_saga: bool = True)
     return {
         "id": row[0], "reference": reference(row[0]), "status": row[1], "total_cents": row[2], "currency": row[3],
         "created_at": row[4].isoformat(), "updated_at": row[5].isoformat(), "payment_reference": str(row[6]),
-        "failure_reason": row[7], "customer_id": row[8], "customer_name": row[9],
+        "failure_reason": row[7], "customer_id": row[8], "customer_name": row[9], "customer_subject": str(row[10]) if row[10] else None,
+        "payment_deadline": (row[5] + PAYMENT_WINDOW).isoformat() if row[1] == "AWAITING_PAYMENT" else None,
         "items": [{"product_id": i[0], "product_name": i[1], "quantity": i[2], "unit_price_cents": i[3]} for i in items],
         "saga": [{"step": s[0], "outcome": s[1], "detail": s[2], "at": s[3].isoformat()} for s in steps],
     }
@@ -182,8 +199,16 @@ def customers(text: str, limit: int) -> list[dict[str, Any]]:
 def unfinished(older_than_seconds: int) -> list[int]:
     with pool.connection() as conn:
         rows = conn.execute("SELECT id FROM orders.orders WHERE status = 'PENDING' "
-                            "AND created_at < now() - make_interval(secs => %s) ORDER BY created_at LIMIT 20",
+                            "AND updated_at < now() - make_interval(secs => %s) ORDER BY updated_at LIMIT 20",
                             (older_than_seconds,)).fetchall()
+    return [r[0] for r in rows]
+
+
+def unpaid() -> list[int]:
+    """Commandes dont le délai de paiement est dépassé."""
+    with pool.connection() as conn:
+        rows = conn.execute("SELECT id FROM orders.orders WHERE status = 'AWAITING_PAYMENT' AND updated_at < now() - %s "
+                            "ORDER BY updated_at LIMIT 50", (PAYMENT_WINDOW,)).fetchall()
     return [r[0] for r in rows]
 
 

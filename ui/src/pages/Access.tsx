@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api, currentSession, type Role } from "../api";
 import { ROLE_LABELS, type PageProps } from "../App";
-import { Card, messageOf, Modal, Note, Pill, useLive } from "../ui";
+import { Card, messageOf, Field, Modal, Note, Pill, Required, useLive } from "../ui";
 
 interface Rule { endpoint: string; label: string; access: Record<Role, "L" | "E" | null> }
 interface User { id: string; email: string; is_active: boolean; roles: Role[] }
@@ -12,9 +12,10 @@ function NewUser({ onClose, onSaved }: { onClose: () => void; onSaved: () => voi
   const submit = async (event: FormEvent) => { event.preventDefault(); try { await api("/v1/admin/users", { method: "POST", body: form }); onSaved(); } catch (e) { setError(messageOf(e)); } };
   return (
     <Modal title="Nouvel utilisateur" onClose={onClose}><form onSubmit={submit}>
-      <label>Email<input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required autoFocus /></label>
-      <label>Mot de passe (12 caractères minimum)<input type="password" minLength={12} maxLength={72} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" required /></label>
-      <label>Rôle<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>{ROLES.filter((r) => r !== "service_account").map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}</select></label>
+      <Required />
+      <Field label="Email" required><input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required autoFocus /></Field>
+      <Field label="Mot de passe" required hint="Entre 12 et 72 caractères." aside={`${form.password.length} / 12 minimum`}><input type="password" minLength={12} maxLength={72} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} autoComplete="new-password" required /></Field>
+      <Field label="Rôle" required><select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value as Role })}>{ROLES.filter((r) => r !== "service_account").map((r) => <option key={r} value={r}>{ROLE_LABELS[r]}</option>)}</select></Field>
       <Note>{error}</Note><footer><button type="button" onClick={onClose}>Annuler</button><button className="primary">Créer</button></footer>
     </form></Modal>
   );

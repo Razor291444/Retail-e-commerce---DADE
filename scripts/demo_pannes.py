@@ -31,7 +31,7 @@ def stop_and_recover(token, product, service, label):
     while time.time() - started < 120:
         time.sleep(3)
         status, *_ = order(token, product)
-        if status == 201:
+        if status == 200:
             print(f"  Service relancé : première commande payée après {time.time() - started:.0f} s")
             break
     else:

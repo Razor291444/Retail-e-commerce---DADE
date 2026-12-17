@@ -49,6 +49,19 @@ export const Pill = ({ tone, children }: { tone: Tone; children: ReactNode }) =>
 export const Note = ({ tone = "bad", children }: { tone?: Tone; children: ReactNode }) => (children ? <p className={`note ${tone}`} role="status">{children}</p> : null);
 export const Empty = ({ children }: { children: ReactNode }) => <p className="empty">{children}</p>;
 
+/** Champ de formulaire : étoile si obligatoire, « ? » qui explique ce qui est attendu. */
+export function Field({ label, required, hint, aside, children }: { label: string; required?: boolean; hint?: string; aside?: ReactNode; children: ReactNode }) {
+  return (
+    <label>
+      <span className="field-label"><span>{label}{required && <em title="Champ obligatoire"> *</em>}</span>
+        {hint && <span className="hint" tabIndex={0} role="note" aria-label={hint} data-tip={hint} onClick={(e) => e.preventDefault()}>?</span>}
+        {aside && <small>{aside}</small>}</span>
+      {children}
+    </label>
+  );
+}
+export const Required = () => <p className="required"><em>*</em> Champ obligatoire</p>;
+
 export function Card({ title, aside, children, className = "" }: { title?: string; aside?: ReactNode; children: ReactNode; className?: string }) {
   return (
     <section className={`card ${className}`}>

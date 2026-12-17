@@ -1,7 +1,11 @@
 """Saga de commande (orchestration). Chaque étape a son annulation :
 
-    réserver le stock  ->  encaisser  ->  confirmer le stock
-         rendre   <----------'  (si le paiement est refusé)
+    1. commander : réserver le stock            -> AWAITING_PAYMENT
+    2. payer     : encaisser, confirmer le stock -> PAID
+       refus     : rendre le stock               -> PAYMENT_FAILED
+       annulation par le client, ou délai de paiement dépassé : rendre le stock -> CANCELLED
+
+Pendant qu'une étape est en cours, la commande est PENDING : payer et annuler en même temps est impossible.
 
 Deux cas d'échec, traités différemment :
 - réponse claire (stock insuffisant, paiement refusé, service injoignable) : on annule tout de suite ;
@@ -99,9 +103,9 @@ class OrderSaga:
         return [{"product_id": i["product_id"], "quantity": i["quantity"], "name": products[i["product_id"]]["name"],
                  "unit_price_cents": products[i["product_id"]]["priceCents"]} for i in items]
 
-    async def run(self, order_id: int, request_id: str) -> None:
+    async def reserve(self, order_id: int, request_id: str) -> None:
+        """Étape 1 : le stock est mis de côté, rien n'est débité."""
         order = await asyncio.to_thread(repository.get, order_id, None, False)
-        # 1. Réserver
         try:
             response = await self.deps.inventory.call(
                 "POST", "/v1/inventory/reservations", headers=await self._headers(request_id),
@@ -116,13 +120,32 @@ class OrderSaga:
             await self._fail(order_id, "Stock réservé", "CANCELLED", reason, response.json().get("message"), request_id)
             raise SagaError(409, reason, "Stock insuffisant pour cette commande.", order_id)
         await self._step(order_id, "Stock réservé", "OK")
+        await asyncio.to_thread(repository.change_status, order_id, "PENDING", "AWAITING_PAYMENT", None, request_id)
 
-        # 2. Encaisser. La référence de paiement sert de clé d'idempotence : jamais deux débits.
+    async def _claim(self, order_id: int, request_id: str) -> dict[str, Any]:
+        """Prend la commande pour une seule action. Faux deuxième clic, annulation simultanée : refusés."""
+        if not await asyncio.to_thread(repository.change_status, order_id, "AWAITING_PAYMENT", "PENDING", None, request_id):
+            raise SagaError(409, "ORDER_NOT_PAYABLE", "Cette commande n'attend plus de paiement.", order_id)
+        return await asyncio.to_thread(repository.get, order_id, None, False)
+
+    async def cancel(self, order_id: int, reason: str, request_id: str) -> None:
+        await self._claim(order_id, request_id)
+        try:
+            await self._release(order_id, request_id)
+        except DependencyUnavailable as exc:
+            await self._pending(order_id, "Stock rendu", exc)
+        await self._step(order_id, "Commande annulée", "COMPENSATED", reason)
+        await asyncio.to_thread(repository.change_status, order_id, "PENDING", "CANCELLED", reason, request_id)
+
+    async def pay(self, order_id: int, outcome: str, request_id: str) -> None:
+        """Étape 2. La référence de paiement sert de clé d'idempotence : jamais deux débits."""
+        order = await self._claim(order_id, request_id)
         try:
             response = await self.deps.payment.call(
                 "POST", "/v1/payments",
                 headers=await self._headers(request_id, **{"Idempotency-Key": order["payment_reference"]}),
-                json={"order_id": order["payment_reference"], "amount_cents": order["total_cents"]})
+                json={"order_id": order["payment_reference"], "amount_cents": order["total_cents"],
+                      "user_id": order["customer_subject"], "simulation_outcome": outcome if outcome == "refused" else None})
         except DependencyUnavailable as exc:
             if exc.maybe_applied:
                 await self._pending(order_id, "Paiement", exc)
@@ -134,7 +157,7 @@ class OrderSaga:
             raise SagaError(422, "PAYMENT_REFUSED", "Paiement refusé. Le stock réservé a été rendu.", order_id)
         await self._step(order_id, "Paiement", "OK", "Paiement accepté")
 
-        # 3. Confirmer. L'argent est encaissé : on ne revient plus en arrière, on réessaie jusqu'au succès.
+        # Confirmer. L'argent est encaissé : on ne revient plus en arrière, on réessaie jusqu'au succès.
         await self._confirm(order_id, request_id)
 
     async def _confirm(self, order_id: int, request_id: str) -> None:

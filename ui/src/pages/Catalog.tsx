@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { api, graphql } from "../api";
 import type { PageProps } from "../App";
-import { Empty, euros, messageOf, Modal, Note, number, Pager, Pill, useDebounced, useLive } from "../ui";
+import { Empty, euros, Field, messageOf, Modal, Note, number, Pager, Pill, Required, useDebounced, useLive } from "../ui";
 
 type Attributes = Record<string, unknown>;
 interface Product { productId: number; barcode: string; name: string; brand: string | null; category: string; subcategory: string | null; priceCents: number; status: "PENDING" | "ACTIVE" | "INACTIVE"; imageUrl: string | null; attributes: Attributes | null }
@@ -49,13 +49,15 @@ function ProductForm({ product, categories, onClose, onSaved }: { product: Produ
   return (
     <Modal title={product ? "Modifier le produit" : "Nouveau produit"} onClose={onClose}>
       <form onSubmit={submit}>
-        <label>Nom<input value={form.name} onChange={set("name")} maxLength={200} required autoFocus /></label>
-        <div className="pair"><label>Catégorie<select value={form.category} onChange={set("category")} required>{categories.map((c) => <option key={c} value={c}>{category(c)}</option>)}</select></label>
-          <label>Marque<input value={form.brand} onChange={set("brand")} maxLength={100} /></label></div>
-        <div className="pair"><label>Prix (€)<input value={form.price} onChange={set("price")} inputMode="decimal" pattern="\d+([.,]\d{1,2})?" title="Exemple : 2,49" required /></label>
-          {!product && <label>Stock initial<input type="number" min={0} value={form.stock} onChange={set("stock")} required /></label>}</div>
-        {!product && <label>Code-barres<input value={form.barcode} onChange={set("barcode")} pattern="\d{8,14}" title="8 à 14 chiffres" required /></label>}
-        <fieldset><legend>Caractéristiques</legend>
+        <Required />
+        <Field label="Nom" required hint="200 caractères au maximum."><input value={form.name} onChange={set("name")} maxLength={200} required autoFocus /></Field>
+        <div className="pair"><Field label="Catégorie" required><select value={form.category} onChange={set("category")} required>{categories.map((c) => <option key={c} value={c}>{category(c)}</option>)}</select></Field>
+          <Field label="Marque"><input value={form.brand} onChange={set("brand")} maxLength={100} /></Field></div>
+        <div className="pair"><Field label="Prix (€)" required hint="Deux chiffres après la virgule au maximum. Exemple : 2,49"><input value={form.price} onChange={set("price")} inputMode="decimal" pattern="\d+([.,]\d{1,2})?" title="Exemple : 2,49" required /></Field>
+          {!product && <Field label="Stock initial" required hint="Nombre d'unités déjà en entrepôt. Zéro est possible."><input type="number" min={0} value={form.stock} onChange={set("stock")} required /></Field>}</div>
+        {!product && <Field label="Code-barres" required hint="De 8 à 14 chiffres, sans espace ni lettre. Le format courant (EAN-13) en a 13." aside={`${form.barcode.length} chiffre${form.barcode.length > 1 ? "s" : ""}${form.barcode.length < 8 ? ", 8 minimum" : ""}`}>
+          <input value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value.replace(/\D/g, "").slice(0, 14) })} inputMode="numeric" pattern="\d{8,14}" title="De 8 à 14 chiffres" required /></Field>}
+        <fieldset><legend>Caractéristiques (facultatif)</legend>
           {pairs.map(([k, v], n) => <div className="pair" key={n}><input aria-label="Nom de la caractéristique" placeholder="couleur" value={k} onChange={(e) => setPairs(pairs.map((p, i) => (i === n ? [e.target.value, p[1]] : p)))} /><input aria-label="Valeur" placeholder="rouge" value={v} onChange={(e) => setPairs(pairs.map((p, i) => (i === n ? [p[0], e.target.value] : p)))} /></div>)}
           <button type="button" className="link" onClick={() => setPairs([...pairs, ["", ""]])}>Ajouter une caractéristique</button></fieldset>
         <Note>{error}</Note>
