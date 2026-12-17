@@ -2,14 +2,10 @@ import { environment } from "../config/environment";
 import { apiRequest } from "./httpClient";
 
 export async function graphqlRequest<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
-  const graphqlPath = environment.graphqlPath.replace(
-    /^\/v1(?=\/graphql(?:$|\/))/,
-    "",
-  );
   const payload = await apiRequest<{
     data?: T;
     errors?: { message: string; extensions?: { code?: string } }[];
-  }>(graphqlPath, {
+  }>(environment.graphqlPath, {
     method: "POST",
     body: JSON.stringify({ query, variables }),
   }, undefined, "");

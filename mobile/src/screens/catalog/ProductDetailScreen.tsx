@@ -108,11 +108,11 @@ export function ProductDetailScreen({ route }: Props) {
     let active = true;
     const refreshStock = async () => {
       try {
-        const inventory = await apiRequest<{ available_quantity: number }>(
-          `/api/inventory/${productId}`,
+        const inventory = await apiRequest<{ items: { available_quantity: number }[] }>(
+          `/inventory/availability?product_ids=${productId}`,
         );
         if (active) {
-          setQuantity(inventory.available_quantity);
+          setQuantity(inventory.items[0]?.available_quantity ?? 0);
           setInventoryError(null);
         }
       } catch {

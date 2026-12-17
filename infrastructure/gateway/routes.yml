@@ -32,6 +32,11 @@ http:
       rule: "PathPrefix(`/v1/dashboard`) || PathPrefix(`/v1/alerts`) || PathPrefix(`/v1/lake`) || PathPrefix(`/v1/platform`) || PathPrefix(`/v1/access`) || Path(`/v1/clickstream-events`)"
       middlewares: [cors, api-rate-limit, access-control]
       service: dashboard
+    unknown:                                # toute autre route /v1 : refusée par le contrôle d'accès (404)
+      rule: "PathPrefix(`/v1/`)"
+      priority: 2
+      middlewares: [cors, api-rate-limit, access-control]
+      service: dashboard
     docs:                                   # contrats lisibles par tous : OpenAPI et GraphQL
       rule: "PathPrefix(`/contracts`)"
       service: ui

@@ -150,7 +150,7 @@ class LakeRun:
 
     def publish(self, zone: str, name: str, query: str, partition: str | None = None) -> None:
         self.save(self.spark.sql(query), zone, name, partition)
-        description, origin = (CURATED | CONSUMPTION)[name]
+        description, origin = {**CURATED, **CONSUMPTION}[name]
         self.describe(zone, name, description, origin, "Équipe Données")
         print(f"{zone}/{name} : publié", flush=True)
 

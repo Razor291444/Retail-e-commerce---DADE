@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshControl, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { RootStackParamList, MainTabsParamList } from "../navigation/types";
@@ -7,7 +7,6 @@ import { useNavigation } from "@react-navigation/native";
 import { useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { environment } from "../config/environment";
 import { theme } from "../theme/tokens";
 import { Card } from "../components/common/Card";
 import { SubmitButton } from "../components/common/States";
@@ -18,107 +17,29 @@ import { clearOrderIdempotencyKey, getOrCreateOrderIdempotencyKey } from "../api
 import { sendClickstreamEvent } from "../api/clickstream";
 import { apiRequest } from "../api/httpClient";
 import { useAuth } from "../store/AuthContext";
-import { fetchActiveAlerts, type AlertItem } from "../api/alerts";
 
 export function QrScanScreen({ navigation }: BottomTabScreenProps<MainTabsParamList, "Scan">) {
   const [permission, requestPermission] = useCameraPermissions();
   const [barcode, setBarcode] = useState("");
+  const lastScan = useRef("");
+  const open = (code: string) => {
+    if (!/^\d{8,14}$/.test(code) || lastScan.current === code) return;
+    lastScan.current = code; // la caméra relit le même code plusieurs fois par seconde
+    setTimeout(() => { lastScan.current = ""; }, 3000);
+    sendClickstreamEvent("QR_SCAN", { barcode: code }).catch(() => undefined);
+    navigation.navigate("Catalog", { barcode: code });
+  };
   if (!permission) return <View style={styles.page}><Text>Chargement de la caméra…</Text></View>;
-  if (!permission.granted) return <View style={styles.page}><Text style={styles.title}>Permission caméra</Text><Text style={styles.muted}>Autorisez la caméra ou saisissez un code-barres EAN ci-dessous.</Text><TouchableOpacity style={styles.button} onPress={requestPermission}><Text style={styles.buttonText}>Autoriser</Text></TouchableOpacity><TextInput style={styles.input} value={barcode} onChangeText={setBarcode} placeholder="Code-barres EAN" keyboardType="number-pad" /><TouchableOpacity style={styles.button} onPress={() => { void sendClickstreamEvent("QR_SCAN", { barcode }); navigation.navigate("Catalog"); }}><Text style={styles.buttonText}>Rechercher</Text></TouchableOpacity></View>;
-  return <View style={styles.page}><CameraView style={styles.camera} onBarcodeScanned={({ data }) => { void sendClickstreamEvent("QR_SCAN", { barcode: data }); }} /><TextInput style={styles.input} value={barcode} onChangeText={setBarcode} placeholder="Saisie manuelle EAN" keyboardType="number-pad" /></View>;
-}
-
-export function AlertsScreen() {
-  const [alerts, setAlerts] = useState<AlertItem[]>([]);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
-  const [search, setSearch] = useState("");
-  const [pageSize, setPageSize] = useState(20);
-  const [offset, setOffset] = useState(0);
-  const [total, setTotal] = useState(0);
-  const refresh = useCallback(async () => {
-    setError("");
-    try {
-      const result = await fetchActiveAlerts({ search, limit: pageSize, offset });
-      setAlerts(result.items);
-      setTotal(result.total);
-      setLastUpdated(new Date());
-    } catch (cause) {
-      const status = typeof cause === "object" && cause !== null && "status" in cause
-        ? cause.status
-        : undefined;
-      setError(
-        status === 401 ? "Votre session a expiré. Reconnectez-vous."
-        : status === 403 ? "Vous ne pouvez pas consulter ces alertes."
-        : status === 404 ? "Le service d’alertes est indisponible."
-        : status === 429 ? "Trop de requêtes. Patientez avant d’actualiser."
-        : "Impossible de charger les alertes pour le moment.",
-      );
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, [offset, pageSize, search]);
-
-  useFocusEffect(
-    useCallback(() => {
-      void refresh();
-      const timer = setInterval(() => void refresh(), 30000);
-      return () => clearInterval(timer);
-    }, [refresh]),
-  );
-
   return (
-    <ScrollView
-      style={styles.page}
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={() => {
-            setRefreshing(true);
-            void refresh();
-          }}
-        />
-      }
-    >
-      <Text style={styles.title}>Alertes actives</Text>
-      <Text style={styles.muted}>Alertes réelles reçues du service.</Text>
-      {lastUpdated ? <Text style={styles.muted}>Mise à jour : {lastUpdated.toLocaleTimeString("fr-FR")}</Text> : null}
-      <TextInput
-        value={search}
-        onChangeText={(value) => {
-          setSearch(value);
-          setOffset(0);
-        }}
-        placeholder="Rechercher une alerte"
-        accessibilityLabel="Rechercher parmi les alertes"
-        style={styles.input}
-      />
-      <TouchableOpacity
-        onPress={() => {
-          setPageSize((current) => current === 20 ? 50 : current === 50 ? 100 : 20);
-          setOffset(0);
-        }}
-      >
-        <Text style={styles.muted}>Afficher {pageSize} alertes par page</Text>
-      </TouchableOpacity>
-      {loading ? <Text style={styles.muted}>Chargement des alertes…</Text> : null}
-      {error ? <Text style={styles.warning} accessibilityRole="alert">{error}</Text> : null}
-      {alerts.length ? alerts.map((alert) => <Card key={alert.id}><Text style={styles.name}>{alert.title}</Text><Text style={styles.muted}>{alert.message}</Text><Text style={styles.alertMeta}>{alert.source} · {new Date(alert.occurred_at).toLocaleString()}</Text><Text style={alert.severity === "critical" ? styles.warning : styles.alertSeverity}>{alert.severity.toUpperCase()}</Text></Card>) : !loading && !error ? <Text style={styles.muted}>Aucune alerte active.</Text> : null}
-      <View style={styles.pagination}>
-        <TouchableOpacity
-          disabled={offset === 0}
-          onPress={() => setOffset((current) => Math.max(0, current - pageSize))}
-        ><Text style={styles.alertSeverity}>Précédent</Text></TouchableOpacity>
-        <Text style={styles.muted}>Page {Math.floor(offset / pageSize) + 1} · {total} alertes</Text>
-        <TouchableOpacity
-          disabled={offset + alerts.length >= total}
-          onPress={() => setOffset((current) => current + pageSize)}
-        ><Text style={styles.alertSeverity}>Suivant</Text></TouchableOpacity>
-      </View>
-    </ScrollView>
+    <View style={styles.page}>
+      {permission.granted ? (
+        <CameraView style={styles.camera} onBarcodeScanned={({ data }) => open(data)} />
+      ) : (
+        <TouchableOpacity style={styles.button} onPress={requestPermission}><Text style={styles.buttonText}>Autoriser la caméra</Text></TouchableOpacity>
+      )}
+      <TextInput style={styles.input} value={barcode} onChangeText={setBarcode} placeholder="Ou saisir le code-barres" keyboardType="number-pad" />
+      <TouchableOpacity style={styles.button} onPress={() => open(barcode.trim())}><Text style={styles.buttonText}>Rechercher</Text></TouchableOpacity>
+    </View>
   );
 }
 
@@ -131,7 +52,6 @@ export function CheckoutScreen() {
   const [message, setMessage] = useState<string | null>(null);
   const [retryable, setRetryable] = useState(false);
   const [completedOrderId, setCompletedOrderId] = useState<number | null>(null);
-  const [paymentOutcome, setPaymentOutcome] = useState<"accepted" | "refused" | null>(null);
 
   async function pay() {
     if (!cart.items.length || loading) return;
@@ -141,16 +61,13 @@ export function CheckoutScreen() {
     try {
       const idempotencyKey = key || await getOrCreateOrderIdempotencyKey();
       setKey(idempotencyKey);
-      const created = await apiRequest<{ id: number; status: string }>("/api/orders", {
+      const created = await apiRequest<{ id: number; status: string }>("/orders", {
         method: "POST",
         body: JSON.stringify({
           items: cart.items.map((item) => ({
             product_id: item.product.productId,
             quantity: item.quantity,
           })),
-          ...(environment.paymentSimulationEnabled
-            ? { payment_outcome: paymentOutcome }
-            : {}),
         }),
       }, idempotencyKey);
       if (created.status !== "PAID") {
@@ -178,9 +95,7 @@ export function CheckoutScreen() {
       } else if (status === 409) {
         setMessage("Le stock ou le catalogue a changé. Vérifiez votre panier.");
       } else if (status === 422) {
-        setMessage(environment.paymentSimulationEnabled && paymentOutcome === "refused"
-          ? "Paiement refusé par le simulateur. La commande n’est pas payée."
-          : "La commande ne peut pas être traitée. Vérifiez les produits et les quantités.");
+        setMessage("Paiement refusé. Vous n’avez pas été débité. Au-dessus de 200 €, les commandes sont refusées.");
       } else if (status === 503 || status === 429 || !status) {
         setMessage("Résultat à vérifier auprès du service avant une nouvelle tentative. Vous pouvez reprendre avec la même clé sans créer de doublon.");
         setRetryable(true);
@@ -203,27 +118,6 @@ export function CheckoutScreen() {
           </TouchableOpacity>
         </Card>
       ) : null}
-      {tokenPair && environment.paymentSimulationEnabled ? (
-        <View style={styles.paymentOptions}>
-          <Text style={styles.name}>Mode de test — aucune donnée bancaire n’est demandée.</Text>
-          <TouchableOpacity
-            style={[styles.paymentOption, paymentOutcome === "accepted" && styles.paymentOptionSelected]}
-            onPress={() => setPaymentOutcome("accepted")}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: paymentOutcome === "accepted" }}
-          >
-            <Text style={styles.paymentOptionText}>Paiement accepté</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.paymentOption, paymentOutcome === "refused" && styles.paymentOptionSelected]}
-            onPress={() => setPaymentOutcome("refused")}
-            accessibilityRole="radio"
-            accessibilityState={{ selected: paymentOutcome === "refused" }}
-          >
-            <Text style={styles.paymentOptionText}>Paiement refusé</Text>
-          </TouchableOpacity>
-        </View>
-      ) : null}
       {message ? <Text style={styles.warning} accessibilityRole="alert">{message}</Text> : null}
       {completedOrderId !== null ? (
         <Card>
@@ -233,7 +127,7 @@ export function CheckoutScreen() {
         <SubmitButton
           label={retryable ? "Réessayer la confirmation" : "Confirmer la commande"}
           loading={loading}
-          disabled={!cart.items.length || loading || (environment.paymentSimulationEnabled && !paymentOutcome)}
+          disabled={!cart.items.length || loading}
           onPress={() => void pay()}
         />
       ) : null}
@@ -259,7 +153,7 @@ export function OrderTrackingScreen({ route }: NativeStackScreenProps<RootStackP
   const refreshOrder = useCallback(async () => {
     setError(null);
     try {
-      const result = await apiRequest<TrackedOrder>(`/api/orders/${orderId}`);
+      const result = await apiRequest<TrackedOrder>(`/orders/${orderId}`);
       setOrder(result);
       setLastUpdated(new Date());
     } catch (cause: unknown) {
@@ -330,4 +224,4 @@ export function OrderTrackingScreen({ route }: NativeStackScreenProps<RootStackP
     </ScrollView>
   );
 }
-const styles = StyleSheet.create({ page: { flex: 1, backgroundColor: theme.bg, padding: 16 }, title: { fontSize: 24, color: theme.ink, fontWeight: "700", marginBottom: 16 }, name: { color: theme.ink, fontWeight: "700" }, price: { fontFamily: theme.fontMono, fontWeight: "700", marginTop: 6 }, muted: { color: theme.muted }, paymentOptions: { gap: 8, marginBottom: 14 }, paymentOption: { borderWidth: 1, borderColor: theme.line, borderRadius: theme.radius.md, padding: 12, backgroundColor: theme.card }, paymentOptionSelected: { borderColor: theme.accent, backgroundColor: theme.accentSoft }, paymentOptionText: { color: theme.ink, fontWeight: "600" }, orderHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }, alertMeta: { color: theme.muted, fontSize: 12, marginTop: 8 }, alertSeverity: { color: theme.accent, fontWeight: "700", marginTop: 6 }, pagination: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingVertical: 12 }, camera: { flex: 1, borderRadius: theme.radius.md }, input: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.line, borderRadius: theme.radius.md, padding: 12, marginVertical: 12 }, button: { backgroundColor: theme.accent, borderRadius: theme.radius.md, padding: 14, alignItems: "center", marginVertical: 8 }, buttonText: { color: "#FFF", fontWeight: "700" }, warning: { color: theme.warn, backgroundColor: theme.warnBg, padding: 12, borderRadius: theme.radius.md, marginVertical: 8 }, total: { fontFamily: theme.fontMono, fontWeight: "700", fontSize: 18, marginVertical: 10 } });
+const styles = StyleSheet.create({ page: { flex: 1, backgroundColor: theme.bg, padding: 16 }, title: { fontSize: 24, color: theme.ink, fontWeight: "700", marginBottom: 16 }, name: { color: theme.ink, fontWeight: "700" }, price: { fontFamily: theme.fontMono, fontWeight: "700", marginTop: 6 }, muted: { color: theme.muted }, orderHeader: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 12 }, camera: { flex: 1, borderRadius: theme.radius.md }, input: { backgroundColor: theme.card, borderWidth: 1, borderColor: theme.line, borderRadius: theme.radius.md, padding: 12, marginVertical: 12 }, button: { backgroundColor: theme.accent, borderRadius: theme.radius.md, padding: 14, alignItems: "center", marginVertical: 8 }, buttonText: { color: "#FFF", fontWeight: "700" }, warning: { color: theme.warn, backgroundColor: theme.warnBg, padding: 12, borderRadius: theme.radius.md, marginVertical: 8 }, total: { fontFamily: theme.fontMono, fontWeight: "700", fontSize: 18, marginVertical: 10 } });

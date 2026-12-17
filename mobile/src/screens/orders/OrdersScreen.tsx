@@ -93,8 +93,8 @@ export function OrdersScreen({ navigation }: Props) {
         offset: String(offset),
       });
       if (search.trim()) params.set("search", search.trim());
-      const result = await apiRequest<MobileOrder[]>(`/api/orders?${params.toString()}`);
-      setOrders(result);
+      const result = await apiRequest<{ items: MobileOrder[] }>(`/orders?${params.toString()}`);
+      setOrders(result.items);
     } catch (cause: unknown) {
       setError(toApiError(cause));
     } finally {
@@ -131,7 +131,7 @@ export function OrdersScreen({ navigation }: Props) {
           <Text style={styles.eyebrow}>ESPACE CLIENT</Text>
           <Text style={styles.title}>Mes commandes</Text>
           <Text style={styles.subtitle}>
-            Historique actualisé depuis le service Commandes.
+            Suivez vos achats, du paiement à la livraison.
           </Text>
         </View>
         <TextInput
@@ -140,7 +140,7 @@ export function OrdersScreen({ navigation }: Props) {
             setSearch(value);
             setOffset(0);
           }}
-          placeholder="Rechercher par numéro ou statut"
+          placeholder="Rechercher par numéro"
           accessibilityLabel="Rechercher dans les commandes"
           style={styles.search}
         />

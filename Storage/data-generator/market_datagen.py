@@ -737,7 +737,9 @@ def run(args: argparse.Namespace) -> int:
 # 6. LIGNE DE COMMANDE
 # ===========================================================================
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    root = next((p for p in Path(__file__).resolve().parents if (p / "docker-compose.yml").is_file()), None)
+    if root:
+        load_dotenv(root / ".env")
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--config", help="Fichier JSON de paramètres (la ligne de commande l'emporte)")
     known, _ = pre.parse_known_args(argv)

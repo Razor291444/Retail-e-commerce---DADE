@@ -1,6 +1,5 @@
 import React from "react";
 import { fireEvent, render, waitFor } from "@testing-library/react-native";
-import { environment } from "../src/config/environment";
 import { apiRequest } from "../src/api/httpClient";
 import { clearOrderIdempotencyKey } from "../src/api/idempotency";
 import { sendClickstreamEvent } from "../src/api/clickstream";
@@ -57,7 +56,6 @@ jest.mock("@react-navigation/native", () => ({
 describe("active mobile checkout flow", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    environment.paymentSimulationEnabled = false;
   });
 
   it("only starts checkout from the mounted cart and sends the clickstream event", async () => {
@@ -96,38 +94,17 @@ describe("active mobile checkout flow", () => {
     expect(clearOrderIdempotencyKey).toHaveBeenCalledWith(201);
   });
 
-  it("submits an accepted simulation choice and still requires server confirmation", async () => {
-    environment.paymentSimulationEnabled = true;
-    (apiRequest as jest.Mock).mockResolvedValue({ id: 23, status: "PAID" });
-    const screen = render(<CheckoutScreen />);
-
-    fireEvent.press(screen.getByText("Paiement accepté"));
-    fireEvent.press(screen.getByText("Confirmer la commande"));
-
-    await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("OrderTracking", { orderId: 23 }));
-    expect(apiRequest).toHaveBeenCalledWith(
-      "/api/orders",
-      expect.objectContaining({
-        body: JSON.stringify({ items: [{ product_id: 7, quantity: 2 }], payment_outcome: "accepted" }),
-      }),
-      "stable-key",
-    );
-    expect(mockCart.clear).toHaveBeenCalledTimes(1);
-  });
-
-  it("submits a refusal choice to the backend and never clears the cart", async () => {
-    environment.paymentSimulationEnabled = true;
+  it("keeps the cart when the server refuses the payment", async () => {
     (apiRequest as jest.Mock).mockRejectedValue(Object.assign(new Error("refused"), { status: 422 }));
     const screen = render(<CheckoutScreen />);
 
-    fireEvent.press(screen.getByText("Paiement refusé"));
     fireEvent.press(screen.getByText("Confirmer la commande"));
 
-    await waitFor(() => expect(screen.getByText(/Paiement refusé par le simulateur/)).toBeTruthy());
+    await waitFor(() => expect(screen.getByText(/Paiement refusé/)).toBeTruthy());
     expect(apiRequest).toHaveBeenCalledWith(
-      "/api/orders",
+      "/orders",
       expect.objectContaining({
-        body: JSON.stringify({ items: [{ product_id: 7, quantity: 2 }], payment_outcome: "refused" }),
+        body: JSON.stringify({ items: [{ product_id: 7, quantity: 2 }] }),
       }),
       "stable-key",
     );
@@ -153,6 +130,6 @@ describe("active mobile checkout flow", () => {
     await waitFor(() => expect(screen.getByText("Article réel")).toBeTruthy());
     expect(screen.getByText(/3 ×/)).toBeTruthy();
     expect(screen.getByText(/12,99/)).toBeTruthy();
-    expect(apiRequest).toHaveBeenCalledWith("/api/orders/24");
+    expect(apiRequest).toHaveBeenCalledWith("/orders/24");
   });
 });

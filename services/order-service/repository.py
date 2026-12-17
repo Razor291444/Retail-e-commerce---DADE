@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 import uuid
 from typing import Any
 
@@ -133,6 +134,14 @@ def get(order_id: int, subject: uuid.UUID | None = None, with_saga: bool = True)
     }
 
 
+# « lea » doit trouver « Léa » : on compare sans majuscule ni accent.
+PLAIN_NAME = "translate(lower(c.name), 'àâäçéèêëîïôöùûü', 'aaaceeeeiioouuu')"
+
+
+def _plain(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFD", text.lower()) if not unicodedata.combining(ch))
+
+
 def search(subject: uuid.UUID | None, status: str | None, text: str | None, limit: int, offset: int) -> dict[str, Any]:
     clauses, values = ["true"], []
     if subject:
@@ -147,8 +156,8 @@ def search(subject: uuid.UUID | None, status: str | None, text: str | None, limi
             clauses.append("o.id = %s")
             values.append(int(digits))
         else:
-            clauses.append("c.name ILIKE %s")
-            values.append(f"%{text}%")
+            clauses.append(f"{PLAIN_NAME} LIKE %s")
+            values.append(f"%{_plain(text)}%")
     where = " AND ".join(clauses)
     source = "FROM orders.orders o JOIN orders.customers c ON c.id = o.customer_id"
     with pool.connection() as conn:
@@ -164,8 +173,8 @@ def search(subject: uuid.UUID | None, status: str | None, text: str | None, limi
 
 def customers(text: str, limit: int) -> list[dict[str, Any]]:
     with pool.connection() as conn:
-        rows = conn.execute("SELECT id, name FROM orders.customers WHERE name ILIKE %s ORDER BY name, id LIMIT %s",
-                            (f"%{text}%", limit)).fetchall()
+        rows = conn.execute(f"SELECT c.id, c.name FROM orders.customers c WHERE {PLAIN_NAME} LIKE %s ORDER BY c.name, c.id LIMIT %s",
+                            (f"%{_plain(text)}%", limit)).fetchall()
     return [{"id": r[0], "name": r[1]} for r in rows]
 
 

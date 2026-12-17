@@ -15,6 +15,8 @@ describe("clickstream session identity", () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
       status: 202,
+      headers: new Headers(),
+      text: async () => '{"status":"accepted"}',
     }) as jest.MockedFunction<typeof fetch>;
   });
 
@@ -35,7 +37,7 @@ describe("clickstream session identity", () => {
     const checkoutEvent = JSON.parse(requests[1][1].body as string);
     expect(cartEvent.event).toBe("CART_ADD");
     expect(checkoutEvent.event).toBe("CHECKOUT_STARTED");
-    expect(cartEvent.data.session_id).toBe(checkoutEvent.data.session_id);
+    expect(cartEvent.session_id).toBe(checkoutEvent.session_id);
     expect(stored.has("remarket.clickstream_session_id")).toBe(true);
   });
 });

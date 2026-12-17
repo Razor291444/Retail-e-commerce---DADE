@@ -10,6 +10,10 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import type { CompositeScreenProps } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import type { MainTabsParamList, RootStackParamList } from '../../navigation/types';
 import { graphqlRequest } from '../../api/graphqlClient';
 import { apiRequest } from '../../api/httpClient';
 import { sendClickstreamEvent } from '../../api/clickstream';
@@ -50,8 +54,9 @@ export const MOBILE_CATALOG_QUERY = `
 const formatEur = (cents: number) =>
   (cents / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 
-export const CatalogScreen: React.FC<{ navigation: any }> = ({
+export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<MainTabsParamList, 'Catalog'>, NativeStackScreenProps<RootStackParamList>>> = ({
   navigation,
+  route,
 }) => {
   const cart = useCart();
   const [items, setItems] = useState<CatalogItem[]>([]);
@@ -59,6 +64,8 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
   const [totalCount, setTotalCount] = useState(0);
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
+  const scanned = route.params?.barcode;
+  useEffect(() => { if (scanned) { setSearch(scanned); setCategory('Tout'); } }, [scanned]);
   const [pageSize, setPageSize] = useState(20);
   const [category, setCategory] = useState('Tout');
   const [loading, setLoading] = useState(true);
@@ -94,7 +101,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           const ids = products.map((product) => `product_ids=${product.productId}`).join('&');
           const inventory = await apiRequest<{
             items: { product_id: number; available_quantity: number }[];
-          }>(`/api/inventory/availability?${ids}`);
+          }>(`/inventory/availability?${ids}`);
           const available = new Map(
             inventory.items.map((item) => [item.product_id, item.available_quantity]),
           );
@@ -160,7 +167,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           const ids = products.map((product) => `product_ids=${product.productId}`).join('&');
           const inventory = await apiRequest<{
             items: { product_id: number; available_quantity: number }[];
-          }>(`/api/inventory/availability?${ids}`);
+          }>(`/inventory/availability?${ids}`);
           const available = new Map(
             inventory.items.map((item) => [item.product_id, item.available_quantity]),
           );

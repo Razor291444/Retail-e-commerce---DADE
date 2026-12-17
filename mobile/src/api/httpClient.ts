@@ -129,11 +129,7 @@ export async function apiRequest<T>(
   const token = await getAccessToken();
   if (token) headers.set("Authorization", `Bearer ${token}`);
 
-  const directPath =
-    path.startsWith("/api/") || path.startsWith("/graphql")
-      ? path
-      : `${basePath}${path}`;
-  const targetUrl = `${environment.gatewayUrl}${directPath}`;
+  const targetUrl = `${environment.gatewayUrl}${basePath}${path}`;
   let response: Response;
   try {
     response = await fetchWithTimeout(targetUrl, { ...init, headers }, environment.timeoutMs);

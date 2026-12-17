@@ -1,6 +1,6 @@
-import { environment } from "../config/environment";
 import { createUuidV4 } from "../utils/format";
 import { getStoredValue, setStoredValue } from "../utils/storage";
+import { apiRequest } from "./httpClient";
 
 const SESSION_STORAGE_KEY = "remarket.clickstream_session_id";
 
@@ -13,17 +13,8 @@ async function getSessionId(): Promise<string> {
 }
 
 export async function sendClickstreamEvent(event: "QR_SCAN" | "CART_ADD" | "PRODUCT_VIEW" | "CHECKOUT_STARTED", data: Record<string, unknown> = {}): Promise<void> {
-  const endpoint = `${environment.gatewayUrl}/v1/clickstream-events`;
-  const response = await fetch(endpoint, {
+  await apiRequest("/clickstream-events", {
     method: "POST",
-    headers: { "Content-Type": "application/json", "X-Request-ID": createUuidV4() },
-    body: JSON.stringify({
-      event,
-      timestamp: new Date().toISOString(),
-      data: { ...data, session_id: await getSessionId() },
-    }),
+    body: JSON.stringify({ event, timestamp: new Date().toISOString(), session_id: await getSessionId(), data }),
   });
-  if (!response.ok) {
-    throw new Error("L’événement n’a pas pu être transmis au service.");
-  }
 }

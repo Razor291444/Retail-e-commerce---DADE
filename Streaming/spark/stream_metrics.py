@@ -92,6 +92,7 @@ def configure_json_logging() -> None:
     for handler in root.handlers:
         handler.setFormatter(JsonLogFormatter())
     root.setLevel(logging.INFO)
+    logging.getLogger("py4j").setLevel(logging.WARNING)
 
 
 def start_metrics_server(port: int = 9100) -> None:
