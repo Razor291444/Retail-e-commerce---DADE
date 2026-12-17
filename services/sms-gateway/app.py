@@ -33,8 +33,8 @@ class Sms(BaseModel):
 
 
 @app.get("/health", include_in_schema=False)
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "sms-gateway"}
+def health() -> dict[str, str | bool]:
+    return {"status": "ok", "service": "sms-gateway", "real_sms": REAL}
 
 
 @app.post("/sms", status_code=204)

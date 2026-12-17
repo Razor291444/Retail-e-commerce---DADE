@@ -56,13 +56,20 @@ check("carte refusée : stock rendu", refused["status"] == "PAYMENT_FAILED" and 
 refused_at = refused["updated_at"]
 status, paid, _ = order(client, product, customer=None)
 check("carte acceptée", paid.get("status") == "PAID", paid.get("status"))
+paid_at = time.time()
 for step in ("PREPARING", "DELIVERED"):
     status, body = call("PATCH", f"/v1/orders/{paid['id']}/status", {"status": step}, token)
     check(f"passage à {step}", body.get("status") == step)
 
 print("== Les alertes calculées par Spark")
-alert, seconds = wait_alert("payment_failed", lambda a: a["occurred_at"] >= refused_at[:19] or abs((datetime.fromisoformat(a["occurred_at"]) - datetime.fromisoformat(refused_at)).total_seconds()) < 5, client)
+def this_refusal(alert):
+    return abs((datetime.fromisoformat(alert["occurred_at"]) - datetime.fromisoformat(refused_at)).total_seconds()) < 5
+
+
+alert, seconds = wait_alert("payment_failed", this_refusal, client, "all")
 check("paiement refusé, visible par le client concerné", alert is not None, alert and f"{seconds:.0f} s, {alert['message']}")
+alert, seconds = wait_alert("payment_failed", this_refusal, client, "resolved")
+check("payer ensuite avec succès termine l'alerte", alert is not None, f"{time.time() - paid_at:.0f} s après le paiement")
 
 target = catalog[1]
 line = stock_line(target["productId"])
@@ -76,6 +83,16 @@ check("réapprovisionner termine l'alerte", alert is not None, f"{seconds:.0f} s
 
 old = {s["key"]: s["value"] for s in call("GET", "/v1/alerts/settings", token=token)[1]["items"]}
 try:
+    fullest = max(call("GET", "/v1/warehouses", token=token)[1]["items"], key=lambda w: w["fill_rate_pct"])
+    limit = int(fullest["fill_rate_pct"])
+    setting("warehouse_fill_pct", min(100, limit + 1))
+    time.sleep(12)
+    active = call("GET", "/v1/alerts?type=warehouse_saturation&limit=100", token=token)[1]["items"]
+    check("seuil au-dessus du remplissage : aucun entrepôt en alerte", limit >= 100 or not active, f"{len(active)} alerte(s)")
+    setting("warehouse_fill_pct", limit)
+    alert, seconds = wait_alert("warehouse_saturation", lambda a: a["details"]["warehouse_id"] == fullest["id"])
+    check("baisser le seuil met l'entrepôt en alerte", alert is not None, alert and f"{seconds:.0f} s, {alert['message']}")
+
     setting("order_spike_count", 5)
     setting("cart_abandoned_minutes", 1)
     time.sleep(61 - datetime.now().second if datetime.now().second > 40 else 0)      # les commandes doivent tomber dans la même minute

@@ -41,7 +41,8 @@ public final class AuthDtos {
             String email) {
     }
 
-    public record OtpAccepted(String status) {
+    /** real_sms : faux quand le code s'affiche sur le téléphone de démonstration. Identique que le numéro soit connu ou non. */
+    public record OtpAccepted(String status, boolean real_sms) {
     }
 
     public record UserView(UUID id, String email, boolean is_active, List<String> roles, String phone_number) {

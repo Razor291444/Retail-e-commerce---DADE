@@ -50,6 +50,7 @@ export const LoginScreen: React.FC = () => {
   const [phone, setPhone] = useState('');
   const [sentTo, setSentTo] = useState('');
   const [code, setCode] = useState('');
+  const [realSms, setRealSms] = useState(true);
   const [wait, setWait] = useState(0);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -81,7 +82,8 @@ export const LoginScreen: React.FC = () => {
   const sendCode = () => run(async () => {
     const number = internationalPhone(phone);
     if (!number) throw new Error('Ce numéro n’est pas valide. Exemple : 06 12 34 56 78');
-    await apiRequest('/auth/otp/request', { method: 'POST', body: JSON.stringify({ phone_number: number }) });
+    const answer = await apiRequest<{ real_sms?: boolean }>('/auth/otp/request', { method: 'POST', body: JSON.stringify({ phone_number: number }) });
+    setRealSms(answer.real_sms !== false);
     setSentTo(number);
     setCode('');
     setWait(RESEND_SECONDS);
@@ -128,7 +130,12 @@ export const LoginScreen: React.FC = () => {
             </View>
           ) : (
             <View style={styles.formFields}>
-              <Text style={styles.muted}>Si le {sentTo} est enregistré sur un compte, un code vient de lui être envoyé. Il est valable 5 minutes.</Text>
+              <Text style={styles.muted}>
+                {realSms
+                  ? `Si le ${sentTo} est enregistré sur un compte, un code vient de lui être envoyé.`
+                  : `Mode démonstration : aucun vrai SMS n’est envoyé. Si le ${sentTo} est enregistré sur un compte, son code s’affiche sur l’ordinateur du projet, à l’adresse http://localhost:8091.`}
+                {' '}Il est valable 5 minutes.
+              </Text>
               <TextField label="Code reçu" required keyboardType="number-pad" autoComplete="sms-otp" textContentType="oneTimeCode" value={code} onChangeText={(text) => setCode(text.replace(/\D/g, '').slice(0, 6))} />
               <Button label="Se connecter" loading={loading} disabled={code.length !== 6} onPress={() => void run(() => open('/auth/otp/verify', { phone_number: sentTo, code }))} style={styles.action} />
               <Button label={wait ? `Renvoyer dans ${wait} s` : 'Renvoyer le code'} variant="quiet" disabled={loading || wait > 0} onPress={() => void sendCode()} />

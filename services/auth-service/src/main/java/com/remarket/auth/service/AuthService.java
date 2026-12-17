@@ -122,8 +122,9 @@ public class AuthService {
                 sha256(rawToken), userId);
     }
 
+    /** Vrai si un vrai SMS part, faux en mode démonstration. */
     @Transactional
-    public void requestOtp(String phoneNumber, String requestId) {
+    public boolean requestOtp(String phoneNumber, String requestId) {
         otpSender.ensureAvailable();
         List<UUID> users = jdbc.query(
                 "SELECT id FROM auth.users WHERE phone_number = ? AND is_active = TRUE",
@@ -146,6 +147,7 @@ public class AuthService {
             otpSender.send(phoneNumber, code);
         }
         enqueue("otp_requested", null, Map.of("requested", true), requestId);
+        return otpSender.sendsRealSms();
     }
 
     @Transactional(noRollbackFor = TooManyOtpAttemptsException.class)

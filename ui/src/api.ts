@@ -55,8 +55,9 @@ export function internationalPhone(text: string): string {
   return /^\+[1-9]\d{7,14}$/.test(digits) ? digits : "";
 }
 
-export const requestCode = async (phone: string): Promise<void> =>
-  read(await send("/v1/auth/otp/request", json("POST", { phone_number: phone }), 15_000));
+/** Vrai si un vrai SMS part, faux si le code s'affiche sur le téléphone de démonstration. */
+export const requestCode = async (phone: string): Promise<boolean> =>
+  (await read<{ real_sms: boolean }>(await send("/v1/auth/otp/request", json("POST", { phone_number: phone }), 15_000))).real_sms;
 
 export async function loginWithCode(phone: string, code: string): Promise<Session> {
   const tokens = await read<Tokens>(await send("/v1/auth/otp/verify", json("POST", { phone_number: phone, code }), 10_000));

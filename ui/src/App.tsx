@@ -31,7 +31,7 @@ const RESEND = 30;
 function Login({ onLogin }: { onLogin: (session: Session) => void }) {
   const [way, setWay] = useState<"email" | "sms">("email");
   const [email, setEmail] = useState(""), [password, setPassword] = useState("");
-  const [phone, setPhone] = useState(""), [sentTo, setSentTo] = useState(""), [code, setCode] = useState(""), [wait, setWait] = useState(0);
+  const [phone, setPhone] = useState(""), [sentTo, setSentTo] = useState(""), [code, setCode] = useState(""), [wait, setWait] = useState(0), [realSms, setRealSms] = useState(true);
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   useEffect(() => { if (!wait) return; const timer = setTimeout(() => setWait(wait - 1), 1000); return () => clearTimeout(timer); }, [wait]);
   const run = async (work: () => Promise<void>) => {
@@ -42,7 +42,7 @@ function Login({ onLogin }: { onLogin: (session: Session) => void }) {
   const sendCode = () => run(async () => {
     const number = internationalPhone(phone);
     if (!number) throw new Error("Ce numéro n'est pas valide. Exemple : 06 12 34 56 78.");
-    await requestCode(number); setSentTo(number); setCode(""); setWait(RESEND);
+    setRealSms(await requestCode(number)); setSentTo(number); setCode(""); setWait(RESEND);
   });
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -65,7 +65,8 @@ function Login({ onLogin }: { onLogin: (session: Session) => void }) {
         </>}
         {way === "sms" && !sentTo && <Field label="Numéro de téléphone" required hint="Le numéro enregistré sur votre compte."><input type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="06 12 34 56 78" autoComplete="tel" required autoFocus /></Field>}
         {way === "sms" && sentTo && <>
-          <p className="muted">Si le {sentTo} est enregistré sur un compte, un code vient de lui être envoyé. Il est valable 5 minutes.</p>
+          <p className="muted">{realSms ? <>Si le {sentTo} est enregistré sur un compte, un code vient de lui être envoyé.</>
+            : <>Mode démonstration : aucun vrai SMS n'est envoyé. Si le {sentTo} est enregistré sur un compte, son code s'affiche sur <a href="http://localhost:8091" target="_blank" rel="noreferrer">le téléphone de démonstration</a>.</>} Il est valable 5 minutes.</p>
           <Field label="Code reçu" required><input value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} inputMode="numeric" autoComplete="one-time-code" pattern="\d{6}" title="6 chiffres" required autoFocus /></Field>
         </>}
         <Note>{error}</Note>

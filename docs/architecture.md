@@ -59,12 +59,12 @@ Spark lit Kafka toutes les 5 à 10 secondes : ventes par minute, ventes par prod
 | Alerte | Événement Kafka | Seuil | Fin de l'alerte |
 |---|---|---|---|
 | Rupture ou stock bas | `stock_updated` | celui du produit, envoyé dans l'événement | le stock repasse au-dessus |
-| Paiement refusé | `payment_failed` | aucun | après 24 h |
+| Paiement refusé | `payment_failed` | aucun | le client paie ensuite avec succès (`payment_succeeded`), sinon après 24 h |
 | Pic de commandes | `order_created` | commandes par minute | après 24 h |
 | Panier abandonné | `cart_item_added` sans `checkout_started` | minutes d'attente | le client revient ou commande |
-| Entrepôt plein | `warehouse_capacity_updated` | % de remplissage | l'entrepôt se vide |
+| Entrepôt plein | `warehouse_capacity_updated` | % de remplissage | l'entrepôt se vide, ou le seuil est relevé |
 
-Les seuils sont dans la table `analytics.alert_settings`. L'administrateur les change sur le site et Spark les relit à chaque lot. Une clé unique empêche de créer deux fois la même alerte. Chaque alerte garde l'heure de l'événement, l'heure de détection et le service d'origine. Elle est lue par l'API `/v1/alerts`, le site et le mobile ; un client ne voit que les siennes.
+Les seuils sont dans la table `analytics.alert_settings`. L'administrateur les change sur le site et Spark les relit à chaque lot. Pour les entrepôts, il garde le dernier remplissage connu et le compare au nouveau seuil en quelques secondes, même si le stock ne bouge pas. Une clé unique empêche de créer deux fois la même alerte. Chaque alerte garde l'heure de l'événement, l'heure de détection et le service d'origine. Elle est lue par l'API `/v1/alerts`, le site et le mobile ; un client ne voit que les siennes.
 
 ## Sécurité
 

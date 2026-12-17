@@ -52,7 +52,7 @@ paths:
       security: []
       requestBody: {required: true, content: {application/json: {schema: {type: object, required: [phone_number], properties: {phone_number: {$ref: '#/components/schemas/Phone'}}}}}}
       responses:
-        '202': {description: Demande acceptée}
+        '202': {description: Demande acceptée, content: {application/json: {schema: {type: object, properties: {status: {type: string, example: accepted}, real_sms: {type: boolean, description: Faux quand le code s'affiche sur le téléphone de démonstration}}}}}}
         '422': {$ref: '#/components/responses/Error'}
         '429': {$ref: '#/components/responses/Error'}
         '503': {$ref: '#/components/responses/Error'}

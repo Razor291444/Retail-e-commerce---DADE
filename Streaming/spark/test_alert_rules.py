@@ -102,6 +102,7 @@ class AlertRuleTests(unittest.TestCase):
         event = {"source": "inventory-service", "occurred_at": self.now, "payload": {"warehouse_id": 1, "fill_rate_pct": 85}}
         self.assertIsNone(warehouse_alert(event, 90))
         self.assertEqual(warehouse_alert(event, 80)["details"]["threshold"], 80)
+        self.assertIsNotNone(warehouse_alert(event, 85))       # seuil atteint : déjà en alerte
 
     def test_customer_is_attached_to_personal_alerts(self):
         event = {"event_type": "payment_failed", "source": "payment-service", "occurred_at": self.now,

@@ -6,6 +6,7 @@ import os
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from typing import Any
 
 import psycopg
@@ -40,7 +41,7 @@ INITIAL_SETTINGS = {
     "cart_abandoned_minutes": int(os.environ["ALERT_CART_ABANDON_MINUTES"]),
     "warehouse_fill_pct": int(os.environ["ALERT_WAREHOUSE_FILL_PCT"]),
 }
-SWEEP_SECONDS = int(os.environ.get("ALERT_SWEEP_INTERVAL_SECONDS", "10"))
+SWEEP_SECONDS = int(os.environ.get("ALERT_SWEEP_INTERVAL_SECONDS", "5"))
 if SWEEP_SECONDS < 1:
     raise ValueError("ALERT_SWEEP_INTERVAL_SECONDS must be positive")
 
@@ -125,7 +126,8 @@ def _record_alert(conn: psycopg.Connection, candidate: dict[str, Any], dedupe_ke
     return False
 
 
-def _open_or_close(conn: psycopg.Connection, entity_key: str, occurred_at: Any, candidate: dict[str, Any] | None) -> None:
+def _open_or_close(conn: psycopg.Connection, entity_key: str, occurred_at: Any, candidate: dict[str, Any] | None,
+                   resolved_at: Any = None) -> None:
     """Alerte à état : ouverte une seule fois quand le seuil est franchi, fermée au retour à la normale."""
     conn.execute(
         "INSERT INTO analytics.alert_state (entity_key, updated_at) VALUES (%s, '-infinity') ON CONFLICT DO NOTHING",
@@ -148,7 +150,7 @@ def _open_or_close(conn: psycopg.Connection, entity_key: str, occurred_at: Any, 
     elif active:
         conn.execute(
             "UPDATE analytics.alerts SET resolved_at = %s WHERE dedupe_key = %s AND resolved_at IS NULL",
-            (occurred_at, f"{entity_key}:{generation}"),
+            (resolved_at or occurred_at, f"{entity_key}:{generation}"),
         )
     conn.execute(
         "UPDATE analytics.alert_state SET active = %s, generation = %s, updated_at = %s WHERE entity_key = %s",
@@ -162,8 +164,34 @@ def _process_stock_event(conn: psycopg.Connection, event: dict[str, Any]) -> Non
 
 
 def _process_warehouse_event(conn: psycopg.Connection, event: dict[str, Any], policy: AlertPolicy) -> None:
-    candidate = warehouse_alert(event, policy.warehouse_fill_pct)
-    _open_or_close(conn, f"warehouse_saturation:{event['payload']['warehouse_id']}", event["occurred_at"], candidate)
+    candidate, key = warehouse_alert(event, policy.warehouse_fill_pct), f"warehouse_saturation:{event['payload']['warehouse_id']}"
+    _open_or_close(conn, key, event["occurred_at"], candidate)
+    # Dernier remplissage connu : il permet de recalculer l'alerte dès que le seuil change.
+    conn.execute("UPDATE analytics.alert_state SET payload = %s::jsonb WHERE entity_key = %s AND updated_at = %s",
+                 (json.dumps(event["payload"]), key, event["occurred_at"]))
+
+
+def _process_payment_event(conn: psycopg.Connection, event: dict[str, Any]) -> None:
+    """Un paiement refusé ouvre une alerte. Un paiement accepté ferme celles du même client : il a relancé son achat."""
+    payload, occurred_at = event["payload"], event["occurred_at"]
+    user_id, order_id = payload.get("user_id"), payload.get("order_id")
+    last_success = f"payment_succeeded:{user_id}"
+    if event["event_type"] == "payment_succeeded":
+        conn.execute("UPDATE analytics.alerts SET resolved_at = %s WHERE alert_type = 'payment_failed' AND resolved_at IS NULL "
+                     "AND occurred_at <= %s AND (details->>'user_id' = %s OR details->>'order_id' = %s)",
+                     (occurred_at, occurred_at, user_id, order_id))
+        if user_id:
+            conn.execute("INSERT INTO analytics.alert_state (entity_key, updated_at) VALUES (%s, %s) ON CONFLICT (entity_key) "
+                         "DO UPDATE SET updated_at = GREATEST(alert_state.updated_at, EXCLUDED.updated_at)", (last_success, occurred_at))
+        return
+    candidate = payment_alert(event)
+    if candidate:
+        key = f"payment_failed:{payload.get('payment_id') or order_id}"
+        _record_alert(conn, candidate, key)
+        # Les deux commandes sont dans des partitions différentes : le succès a pu être lu avant le refus.
+        conn.execute("UPDATE analytics.alerts a SET resolved_at = s.updated_at FROM analytics.alert_state s "
+                     "WHERE a.dedupe_key = %s AND a.resolved_at IS NULL AND s.entity_key = %s AND s.updated_at >= a.occurred_at",
+                     (key, last_success))
 
 
 def _process_order_event(conn: psycopg.Connection, event: dict[str, Any], policy: AlertPolicy) -> None:
@@ -265,11 +293,8 @@ def process_alert_batch(batch: DataFrame, batch_id: int) -> None:
                     _process_stock_event(conn, event)
                 elif event["event_type"] == "warehouse_capacity_updated":
                     _process_warehouse_event(conn, event, policy)
-                elif event["topic"] == "payments-events" and event["event_type"] == "payment_failed":
-                    candidate = payment_alert(event)
-                    if candidate:
-                        payment_id = event["payload"].get("payment_id") or event["payload"].get("order_id")
-                        _record_alert(conn, candidate, f"payment_failed:{payment_id}")
+                elif event["topic"] == "payments-events":
+                    _process_payment_event(conn, event)
                 elif event["topic"] == "orders-events":
                     _process_order_event(conn, event, policy)
                 elif event["topic"] == "clickstream-events" and event["event_type"] in {
@@ -342,12 +367,26 @@ def expire_abandoned_carts() -> int:
     return created
 
 
-def _cart_sweep_loop() -> None:
+def recheck_warehouses() -> None:
+    """Compare le dernier remplissage connu au seuil actuel : changer le seuil suffit, sans attendre un mouvement de stock."""
+    with psycopg.connect(DATABASE_URL) as conn:
+        limit = _load_policy(conn).warehouse_fill_pct
+        now = datetime.now(timezone.utc)
+        for key, updated_at, payload in conn.execute(
+            "SELECT entity_key, updated_at, payload FROM analytics.alert_state "
+            "WHERE entity_key LIKE 'warehouse_saturation:%' AND payload IS NOT NULL ORDER BY entity_key FOR UPDATE"
+        ).fetchall():
+            event = {"payload": payload, "source": "inventory-service", "occurred_at": now}
+            _open_or_close(conn, key, updated_at, warehouse_alert(event, limit), resolved_at=now)
+
+
+def _sweep_loop() -> None:
     while True:
-        try:
-            expire_abandoned_carts()
-        except Exception:
-            LOG.exception("Échec du balayage des paniers abandonnés")
+        for task in (expire_abandoned_carts, recheck_warehouses):
+            try:
+                task()
+            except Exception:
+                LOG.exception("Échec du balayage des alertes : %s", task.__name__)
         time.sleep(SWEEP_SECONDS)
 
 
@@ -402,7 +441,7 @@ def start_alert_stream(spark: SparkSession) -> None:
     ).start()
 
     threading.Thread(
-        target=_cart_sweep_loop,
-        name="cart-abandonment-sweeper",
+        target=_sweep_loop,
+        name="alert-sweeper",
         daemon=True,
     ).start()

@@ -1,5 +1,6 @@
 package com.remarket.auth.service;
 
+import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Map;
@@ -36,6 +37,16 @@ public class HttpOtpSender implements OtpSender {
     public void ensureAvailable() {
         if (deliveryUrl.isBlank()) {
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, "L'envoi de SMS n'est pas configuré.");
+        }
+    }
+
+    @Override
+    public boolean sendsRealSms() {
+        try {
+            Map<?, ?> health = restClient.get().uri(URI.create(deliveryUrl).resolve("/health")).retrieve().body(Map.class);
+            return health == null || !Boolean.FALSE.equals(health.get("real_sms"));
+        } catch (RestClientException exception) {
+            return true;        // information d'affichage seulement : ne bloque jamais la connexion
         }
     }
 

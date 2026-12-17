@@ -58,6 +58,10 @@ CREATE TABLE IF NOT EXISTS analytics.alert_state (
     generation  INTEGER     NOT NULL DEFAULT 0,
     updated_at  TIMESTAMPTZ NOT NULL
 );
+-- Dernier remplissage connu de l'entrepôt : l'alerte est recalculée dès que le seuil change.
+ALTER TABLE analytics.alert_state ADD COLUMN IF NOT EXISTS payload JSONB;
+UPDATE analytics.alert_state s SET payload = jsonb_build_object('warehouse_id', v.warehouse_id, 'name', v.name, 'fill_rate_pct', v.fill_rate_pct)
+FROM inventory.v_warehouse_fill v WHERE s.payload IS NULL AND s.entity_key = 'warehouse_saturation:' || v.warehouse_id;
 CREATE TABLE IF NOT EXISTS analytics.alert_cart_sessions (
     session_id           TEXT        PRIMARY KEY,
     last_cart_at         TIMESTAMPTZ NOT NULL,

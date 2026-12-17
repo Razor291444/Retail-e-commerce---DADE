@@ -67,8 +67,8 @@ public class AuthController {
     public ResponseEntity<OtpAccepted> requestOtp(
             @Valid @RequestBody OtpRequest request,
             @RequestAttribute(RequestIdFilter.MDC_KEY) String requestId) {
-        authService.requestOtp(request.phone_number(), requestId);
-        return ResponseEntity.accepted().body(new OtpAccepted("accepted"));
+        boolean realSms = authService.requestOtp(request.phone_number(), requestId);
+        return ResponseEntity.accepted().body(new OtpAccepted("accepted", realSms));
     }
 
     @PostMapping("/v1/auth/otp/verify")

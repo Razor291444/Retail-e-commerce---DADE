@@ -27,7 +27,7 @@ function Threshold({ setting, editable, onSaved }: { setting: Setting; editable:
   const [value, setValue] = useState(String(setting.value)), [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const save = async (event: FormEvent) => {
     event.preventDefault();
-    try { await api("/v1/alerts/settings", { method: "PUT", body: { key: setting.key, value: Number(value) } }); setNote({ ok: true, text: "Enregistré. Spark l'applique au prochain lot." }); onSaved(); }
+    try { await api("/v1/alerts/settings", { method: "PUT", body: { key: setting.key, value: Number(value) } }); setNote({ ok: true, text: "Enregistré. Les alertes se mettent à jour en quelques secondes." }); onSaved(); }
     catch (e) { setNote({ ok: false, text: messageOf(e) }); }
   };
   return (

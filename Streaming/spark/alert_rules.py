@@ -91,7 +91,7 @@ def warehouse_alert(event: dict[str, Any], limit_pct: float) -> dict[str, Any] |
     rate, warehouse_id = payload.get("fill_rate_pct"), payload.get("warehouse_id")
     if not isinstance(rate, (int, float)) or not isinstance(warehouse_id, int):
         raise ValueError("warehouse_capacity_updated requires warehouse_id and fill_rate_pct")
-    if rate <= limit_pct:
+    if rate < limit_pct:
         return None
     name = payload.get("name") or f"Entrepôt {warehouse_id}"
     return {
