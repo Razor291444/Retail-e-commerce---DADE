@@ -50,8 +50,8 @@ const validator = {
       subcategory: { bsonType: ["string", "null"] },
       price_cents: { bsonType: ["int", "long"], minimum: 0 },
       currency:    { bsonType: "string", enum: ["EUR"] },
-      status:      { enum: ["active", "inactive"],
-                     description: "inactive = produit archivé (jamais supprimé s'il a été commandé)" },
+      status:      { enum: ["pending", "active", "inactive"],
+                     description: "pending = en attente de sa ligne de stock ; inactive = produit archivé (jamais supprimé s'il a été commandé)" },
       image_url:   { bsonType: ["string", "null"] },
       attributes:  { bsonType: "object" },
       created_at:  { bsonType: "date" },
@@ -81,8 +81,8 @@ catalog.createIndex({ barcode: 1 },    { name: "uq_barcode",    unique: true });
 
 // Recherche plein texte (un seul index texte par collection).
 catalog.createIndex(
-  { name: "text", brand: "text" },
-  { name: "idx_text_name_brand", weights: { name: 10, brand: 5 }, default_language: "french" }
+  { name: "text", "attributes.description": "text", brand: "text" },
+  { name: "idx_text_name_description", weights: { name: 10, brand: 5, "attributes.description": 3 }, default_language: "french" }
 );
 
 // Liste paginée par curseur (_id) filtrée par catégorie : écran catalogue de l'appli mobile.

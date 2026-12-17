@@ -14,6 +14,11 @@ from fastapi import FastAPI, Request, Response
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.grpc.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
+
+try:
+    from opentelemetry.instrumentation.httpx import HTTPXClientInstrumentor
+except ImportError:
+    HTTPXClientInstrumentor = None
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -57,7 +62,8 @@ class JsonLogFormatter(logging.Formatter):
             "trace_id": f"{trace_context.trace_id:032x}" if trace_context.is_valid else None,
             "span_id": f"{trace_context.span_id:016x}" if trace_context.is_valid else None,
         }
-        for field in ("method", "route", "status_code", "duration_ms"):
+        for field in ("method", "route", "status_code", "duration_ms", "user", "roles", "reason",
+                      "dependency", "order_id", "step", "rows"):
             value = getattr(record, field, None)
             if value is not None:
                 entry[field] = value
@@ -74,12 +80,19 @@ def _configure_json_logging(service_name: str) -> None:
     for handler in root.handlers:
         handler.setFormatter(formatter)
     for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
-        for handler in logging.getLogger(name).handlers:
-            handler.setFormatter(formatter)
+        logger = logging.getLogger(name)
+        logger.handlers.clear()
+        logger.propagate = name != "uvicorn.access"
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     root.setLevel(os.getenv("LOG_LEVEL", "INFO").upper())
 
 
+def current_request_id() -> str:
+    return _request_id.get() or str(uuid.uuid4())
+
+
 def configure_observability(app: FastAPI, service_name: str) -> None:
+    """Métriques, journaux JSON et traces, identiques pour tous les services Python."""
     _configure_json_logging(service_name)
     endpoint = os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:4317")
     sample_rate = float(os.getenv("OTEL_TRACES_SAMPLER_ARG", "0.1"))
@@ -103,7 +116,7 @@ def configure_observability(app: FastAPI, service_name: str) -> None:
         candidate = request.headers.get("x-request-id", "")[:128]
         request_id = (
             candidate
-            if re.fullmatch(r"[A-Za-z0-9._-]{1,128}", candidate)
+            if re.fullmatch(r"[0-9a-fA-F-]{36}", candidate)
             else str(uuid.uuid4())
         )
         request.state.request_id = request_id
@@ -120,20 +133,22 @@ def configure_observability(app: FastAPI, service_name: str) -> None:
             route_object = request.scope.get("route")
             route = getattr(route_object, "path", route)
             duration = time.perf_counter() - started
-            if route != "/metrics":
+            if route not in ("/metrics", "/health"):
                 REQUESTS.labels(service_name, request.method, route, str(status_code)).inc()
                 REQUEST_DURATION.labels(service_name, request.method, route).observe(duration)
                 if status_code >= 500:
                     ERRORS.labels(service_name, request.method, route).inc()
-            logging.getLogger("http.request").info(
-                "request_complete",
-                extra={
-                    "method": request.method,
-                    "route": route,
-                    "status_code": status_code,
-                    "duration_ms": round(duration * 1000, 3),
-                },
-            )
+                logging.getLogger("http.request").info(
+                    "request_complete",
+                    extra={
+                        "method": request.method,
+                        "route": route,
+                        "status_code": status_code,
+                        "duration_ms": round(duration * 1000, 3),
+                    },
+                )
             _request_id.reset(token)
 
-    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider)
+    FastAPIInstrumentor.instrument_app(app, tracer_provider=provider, excluded_urls="metrics,health")
+    if HTTPXClientInstrumentor is not None:     # la trace suit l'appel jusqu'au service suivant
+        HTTPXClientInstrumentor().instrument(tracer_provider=provider)

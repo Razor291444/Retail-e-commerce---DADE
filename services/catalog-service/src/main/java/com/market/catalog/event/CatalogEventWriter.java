@@ -29,7 +29,15 @@ public class CatalogEventWriter {
     }
 
     public void productCreated(ProductEntity product) {
-        record("product_created", product.getProductId(), productPayload(product));
+        Document payload = productPayload(product);
+        if (product.getInitialStock() != null) {
+            payload.append("initial_stock", new Document(product.getInitialStock()));
+        }
+        record("product_created", product.getProductId(), payload);
+    }
+
+    public void productDeleted(ProductEntity product) {
+        record("product_deleted", product.getProductId(), new Document("product_id", product.getProductId()));
     }
 
     public void productUpdated(ProductEntity product) {

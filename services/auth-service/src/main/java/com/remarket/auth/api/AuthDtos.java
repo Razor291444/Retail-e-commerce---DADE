@@ -5,6 +5,7 @@ import java.util.UUID;
 
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 
@@ -43,6 +44,15 @@ public final class AuthDtos {
     public record UserView(UUID id, String email, boolean is_active, List<String> roles) {
     }
 
-    public record AssignRoleRequest(UUID user_id, @NotBlank String role) {
+    public record AssignRoleRequest(@NotNull UUID user_id, @NotBlank String role) {
+    }
+
+    public record CreateUserRequest(
+            @NotBlank @Email @Size(max = 320) String email,
+            @NotBlank @Size(min = 12, max = 72) String password,
+            @NotBlank String role) {
+    }
+
+    public record UpdateUserRequest(@NotNull Boolean is_active) {
     }
 }

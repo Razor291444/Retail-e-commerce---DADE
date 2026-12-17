@@ -1,15 +1,16 @@
-# Étape 1 : compiler le projet avec Maven
-FROM eclipse-temurin:25-jdk AS build
+# Étape 1 : compiler avec Maven
+FROM maven:3.9-eclipse-temurin-25 AS build
 WORKDIR /app
-COPY .mvn .mvn
-COPY mvnw pom.xml ./
-RUN ./mvnw -q dependency:go-offline
+COPY pom.xml .
+RUN mvn -B -q dependency:go-offline
 COPY src src
-RUN ./mvnw -q package -DskipTests
+RUN mvn -B -q package -DskipTests
 
-# Étape 2 : image légère qui ne contient que le .jar
+# Étape 2 : image légère, sans compilateur et sans compte root
 FROM eclipse-temurin:25-jre
+RUN useradd --system --uid 10001 market
 WORKDIR /app
 COPY --from=build /app/target/*.jar app.jar
+USER market
 EXPOSE 8000
-ENTRYPOINT ["java", "-jar", "app.jar"]
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=70", "-XX:+UseSerialGC", "-jar", "app.jar"]

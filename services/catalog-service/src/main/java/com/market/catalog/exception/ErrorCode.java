@@ -4,5 +4,6 @@ package com.market.catalog.exception;
 public enum ErrorCode {
     NOT_FOUND,
     VALIDATION_ERROR,
-    CONFLICT
+    CONFLICT,
+    FORBIDDEN
 }

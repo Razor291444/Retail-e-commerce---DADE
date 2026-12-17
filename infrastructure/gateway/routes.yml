@@ -1,0 +1,67 @@
+# Chaque API passe par : limite de débit -> contrôle du jeton et du rôle -> service.
+http:
+  routers:
+    login:
+      rule: "Method(`POST`) && (Path(`/v1/auth/login`) || Path(`/v1/auth/refresh`))"
+      middlewares: [cors, login-rate-limit]
+      service: auth
+    jwks:
+      rule: "Path(`/.well-known/jwks.json`)"
+      service: auth
+    auth:
+      rule: "Path(`/v1/auth/logout`) || PathPrefix(`/v1/admin/`)"
+      middlewares: [cors, api-rate-limit, access-control]
+      service: auth
+    orders:
+      rule: "PathPrefix(`/v1/orders`) || PathPrefix(`/v1/customers`)"
+      middlewares: [cors, api-rate-limit, access-control]
+      service: orders
+    inventory:
+      rule: "PathPrefix(`/v1/inventory`) || PathPrefix(`/v1/warehouses`)"
+      middlewares: [cors, api-rate-limit, access-control]
+      service: inventory
+    catalog:
+      rule: "Path(`/v1/graphql`)"
+      middlewares: [cors, api-rate-limit, access-control]
+      service: catalog
+    payments:
+      rule: "PathPrefix(`/v1/payments`)"
+      middlewares: [cors, api-rate-limit, access-control]
+      service: payments
+    dashboard:
+      rule: "PathPrefix(`/v1/dashboard`) || PathPrefix(`/v1/alerts`) || PathPrefix(`/v1/lake`) || PathPrefix(`/v1/platform`) || PathPrefix(`/v1/access`) || Path(`/v1/clickstream-events`)"
+      middlewares: [cors, api-rate-limit, access-control]
+      service: dashboard
+    docs:                                   # contrats lisibles par tous : OpenAPI et GraphQL
+      rule: "PathPrefix(`/contracts`)"
+      service: ui
+    ui:
+      rule: "PathPrefix(`/`)"
+      priority: 1
+      service: ui
+
+  middlewares:
+    access-control:
+      forwardAuth:
+        address: "http://gateway-authz:8000/authorize"
+        authResponseHeaders: [X-Request-ID]
+    login-rate-limit:                       # freine les essais de mots de passe
+      rateLimit: {average: 20, period: 1m, burst: 20}
+    api-rate-limit:
+      rateLimit: {average: 100, period: 1s, burst: 200}
+    cors:                                   # utile seulement pour l'application mobile ouverte dans un navigateur
+      headers:
+        accessControlAllowOriginListRegex: ["^http://(localhost|127\\.0\\.0\\.1|192\\.168\\.[0-9.]+|10\\.[0-9.]+)(:[0-9]+)?$"]
+        accessControlAllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+        accessControlAllowHeaders: [Authorization, Content-Type, Idempotency-Key, X-Request-ID]
+        accessControlMaxAge: 600
+        addVaryHeader: true
+
+  services:
+    auth: {loadBalancer: {servers: [{url: "http://auth-service:8005"}]}}
+    orders: {loadBalancer: {servers: [{url: "http://order-service:8000"}]}}
+    inventory: {loadBalancer: {servers: [{url: "http://inventory-service:8000"}]}}
+    catalog: {loadBalancer: {servers: [{url: "http://catalog-service:8000"}]}}
+    payments: {loadBalancer: {servers: [{url: "http://payment-service:8006"}]}}
+    dashboard: {loadBalancer: {servers: [{url: "http://dashboard-service:8000"}]}}
+    ui: {loadBalancer: {servers: [{url: "http://ui:8080"}]}}

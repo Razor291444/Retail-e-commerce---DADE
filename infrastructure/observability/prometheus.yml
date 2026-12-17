@@ -1,41 +1,30 @@
 global:
-  scrape_interval: 15s
-  evaluation_interval: 15s
+  scrape_interval: 5s
+  evaluation_interval: 5s
 
-rule_files:
-  - /etc/prometheus/alerts.yml
+rule_files: [/etc/prometheus/alerts.yml]
 
 scrape_configs:
-  - job_name: auth-service
-    static_configs:
-      - targets: ["auth-service:8000"]
   - job_name: order-service
-    static_configs:
-      - targets: ["order-service:8000"]
+    static_configs: [{targets: ["order-service:8000"]}]
   - job_name: inventory-service
-    static_configs:
-      - targets: ["inventory-service:8000"]
-  - job_name: payment-service
-    static_configs:
-      - targets: ["payment-service:8000"]
-  - job_name: alerts-service
-    static_configs:
-      - targets: ["alerts-service:8000"]
+    static_configs: [{targets: ["inventory-service:8000"]}]
+  - job_name: dashboard-service
+    static_configs: [{targets: ["dashboard-service:8000"]}]
+  - job_name: gateway-authz
+    static_configs: [{targets: ["gateway-authz:8000"]}]
   - job_name: catalog-service
     metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ["catalog-service:8000"]
-  - job_name: java-auth-service
+    static_configs: [{targets: ["catalog-service:8000"]}]
+  - job_name: auth-service
     metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ["java-auth-service:8005"]
-  - job_name: java-payment-service
+    static_configs: [{targets: ["auth-service:8005"]}]
+  - job_name: payment-service
     metrics_path: /actuator/prometheus
-    static_configs:
-      - targets: ["java-payment-service:8006"]
+    static_configs: [{targets: ["payment-service:8006"]}]
   - job_name: spark-streaming
-    static_configs:
-      - targets: ["spark-streaming:9100"]
-  - job_name: data-lake
-    static_configs:
-      - targets: ["data-lake:9101"]
+    static_configs: [{targets: ["spark-streaming:9100"]}]
+  - job_name: lakehouse
+    static_configs: [{targets: ["lakehouse:9101"]}]
+  - job_name: gateway
+    static_configs: [{targets: ["gateway:8080"]}]

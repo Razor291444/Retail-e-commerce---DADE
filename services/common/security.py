@@ -1,175 +1,116 @@
-import contextvars
-import json
+"""Authentification (401) et rôles (403). Chaque service vérifie lui-même le JWT, même derrière la passerelle."""
+from __future__ import annotations
+
 import logging
 import os
-import uuid
+from collections.abc import Iterable
 from functools import lru_cache
-from typing import Any, Iterable
+from typing import Any
 
 import jwt
-from fastapi import HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from jwt import PyJWKClient, PyJWKClientConnectionError, PyJWKClientError
-from starlette.middleware.base import BaseHTTPMiddleware
+from prometheus_client import Counter
 
-KNOWN_ROLES = {
-    "admin",
-    "catalog_manager",
-    "analyst",
-    "logistics",
-    "service_account",
-    "customer",
-}
-request_id_context: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "request_id", default="-"
-)
+from common.permissions import KNOWN_ROLES, roles_for
 
-
-class JsonLogFormatter(logging.Formatter):
-    def format(self, record: logging.LogRecord) -> str:
-        return json.dumps(
-            {
-                "timestamp": self.formatTime(record, "%Y-%m-%dT%H:%M:%S%z"),
-                "level": record.levelname,
-                "logger": record.name,
-                "message": record.getMessage(),
-                "request_id": request_id_context.get(),
-            },
-            ensure_ascii=True,
-        )
-
-
-def configure_json_logging() -> None:
-    handler = logging.StreamHandler()
-    handler.setFormatter(JsonLogFormatter())
-    logging.basicConfig(level=logging.INFO, handlers=[handler], force=True)
-    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
-        logger = logging.getLogger(name)
-        logger.handlers.clear()
-        logger.propagate = True
-    logging.getLogger("uvicorn.access").disabled = True
-
-
-class RequestContextMiddleware(BaseHTTPMiddleware):
-    async def dispatch(self, request: Request, call_next):
-        candidate = request.headers.get("X-Request-ID", "")
-        try:
-            parsed = uuid.UUID(candidate)
-            request_id = str(parsed) if parsed.version == 4 else str(uuid.uuid4())
-        except (ValueError, AttributeError):
-            request_id = str(uuid.uuid4())
-        token = request_id_context.set(request_id)
-        request.state.request_id = request_id
-        try:
-            response = await call_next(request)
-            response.headers["X-Request-ID"] = request_id
-            return response
-        finally:
-            request_id_context.reset(token)
-
-
-class JwtAuthenticationMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, excluded_paths: Iterable[str] = ("/health",)):
-        super().__init__(app)
-        self.excluded_paths = set(excluded_paths)
-
-    async def dispatch(self, request: Request, call_next):
-        if request.url.path in self.excluded_paths:
-            return await call_next(request)
-        token = bearer_token(request.headers.get("Authorization"))
-        if token is None:
-            return JSONResponse(
-                {"code": "UNAUTHORIZED", "message": "Bearer token required"},
-                status_code=401,
-            )
-        try:
-            request.state.claims = verify_access_token(token)
-        except JwksUnavailable:
-            return JSONResponse(
-                {"code": "AUTH_SERVICE_UNAVAILABLE", "message": "Token verification unavailable"},
-                status_code=503,
-            )
-        except InvalidAccessToken:
-            return JSONResponse(
-                {"code": "UNAUTHORIZED", "message": "Invalid bearer token"},
-                status_code=401,
-            )
-        return await call_next(request)
+ACCESS_LOG = logging.getLogger("security.access")
+DENIED = Counter("authz_denied_total", "Requêtes refusées par le contrôle d'accès.", ("status", "reason"))
+JWKS_URL = os.getenv("AUTH_JWKS_URL", "http://auth-service:8005/.well-known/jwks.json")
+REQUIRED_CLAIMS = ("sub", "roles", "iat", "exp")
 
 
 class InvalidAccessToken(Exception):
-    pass
+    """Jeton absent, expiré, mal signé ou mal formé."""
 
 
 class JwksUnavailable(Exception):
-    pass
+    """Les clés publiques du service Auth sont injoignables."""
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=4)
 def _jwks_client(uri: str) -> PyJWKClient:
-    return PyJWKClient(uri, cache_jwk_set=True, lifespan=300, timeout=3)
+    return PyJWKClient(uri, cache_jwk_set=True, lifespan=3600, timeout=3)
 
 
 def bearer_token(header: str | None) -> str | None:
-    if not header:
-        return None
-    scheme, separator, credentials = header.partition(" ")
-    if not separator or scheme.lower() != "bearer" or not credentials.strip():
-        return None
-    return credentials.strip()
+    scheme, _, credentials = (header or "").partition(" ")
+    return credentials.strip() or None if scheme.lower() == "bearer" else None
 
 
 def verify_access_token(token: str) -> dict[str, Any]:
-    jwks_uri = os.getenv(
-        "AUTH_JWKS_URL", "http://java-auth-service:8005/.well-known/jwks.json"
-    )
     try:
-        key = _jwks_client(jwks_uri).get_signing_key_from_jwt(token)
-        claims = jwt.decode(
-            token,
-            key.key,
-            algorithms=["RS256"],
-            options={"require": ["sub", "roles", "iat", "exp"]},
-        )
+        key = _jwks_client(JWKS_URL).get_signing_key_from_jwt(token)
+        claims = jwt.decode(token, key.key, algorithms=["RS256"], options={"require": list(REQUIRED_CLAIMS)})
     except PyJWKClientConnectionError as exc:
         raise JwksUnavailable from exc
     except (PyJWKClientError, jwt.PyJWTError, TypeError, ValueError) as exc:
         raise InvalidAccessToken from exc
     roles = claims.get("roles")
-    if (
-        set(claims) != {"sub", "roles", "iat", "exp"}
-        or not isinstance(claims.get("sub"), str)
-        or not isinstance(roles, list)
-        or not roles
-        or any(not isinstance(role, str) or role not in KNOWN_ROLES for role in roles)
-        or len(roles) != len(set(roles))
-    ):
+    if (not isinstance(claims.get("sub"), str) or not isinstance(roles, list) or not roles
+            or any(role not in KNOWN_ROLES for role in roles)):
         raise InvalidAccessToken
     return claims
 
 
-def authorize_claims(claims: dict[str, Any], allowed_roles: Iterable[str]) -> None:
-    if not set(claims.get("roles", ())).intersection(allowed_roles):
-        raise HTTPException(
-            status_code=403,
-            detail={"code": "FORBIDDEN", "message": "Insufficient role"},
-        )
+def log_denied(status: int, reason: str, method: str, path: str, claims: dict[str, Any] | None = None) -> None:
+    """Trace chaque refus : date (dans le format du journal), utilisateur et action."""
+    DENIED.labels(str(status), reason).inc()
+    ACCESS_LOG.warning("access_denied", extra={
+        "status_code": status, "reason": reason, "method": method, "route": path,
+        "user": (claims or {}).get("sub", "anonyme"), "roles": (claims or {}).get("roles", []),
+    })
 
 
-def authorize(request: Request, allowed_roles: Iterable[str]) -> dict[str, Any]:
-    claims = getattr(request.state, "claims", None)
-    if claims is None:
-        raise HTTPException(
-            status_code=401,
-            detail={"code": "UNAUTHORIZED", "message": "Bearer token required"},
-        )
-    authorize_claims(claims, allowed_roles)
+def error(code: str, message: str, status: int, **extra: Any) -> JSONResponse:
+    return JSONResponse({"code": code, "message": message, **extra}, status_code=status)
+
+
+def current_claims(request: Request) -> dict[str, Any]:
+    token = bearer_token(request.headers.get("Authorization"))
+    if token is None:
+        log_denied(401, "missing_token", request.method, request.url.path)
+        raise HTTPException(401, {"code": "UNAUTHORIZED", "message": "Connexion requise."})
+    try:
+        claims = verify_access_token(token)
+    except JwksUnavailable as exc:
+        raise HTTPException(503, {"code": "AUTH_UNAVAILABLE", "message": "Vérification du jeton indisponible."}) from exc
+    except InvalidAccessToken as exc:
+        log_denied(401, "invalid_token", request.method, request.url.path)
+        raise HTTPException(401, {"code": "UNAUTHORIZED", "message": "Session expirée ou jeton invalide."}) from exc
+    request.state.claims = claims
     return claims
 
 
-def install_security(app, excluded_paths: Iterable[str] = ("/health",)) -> None:
-    app.add_middleware(
-        JwtAuthenticationMiddleware,
-        excluded_paths=tuple(excluded_paths),
-    )
-    app.add_middleware(RequestContextMiddleware)
+def require_role(roles: Iterable[str]):
+    """Contrôle réutilisable : Depends(require_role({"admin"}))."""
+    allowed = frozenset(roles)
+
+    def check(request: Request, claims: dict[str, Any] = Depends(current_claims)) -> dict[str, Any]:
+        if not allowed.intersection(claims["roles"]):
+            log_denied(403, "insufficient_role", request.method, request.url.path, claims)
+            raise HTTPException(403, {"code": "FORBIDDEN", "message": "Votre rôle ne permet pas cette action."})
+        return claims
+
+    return check
+
+
+def allow(method: str, path: str):
+    """Même contrôle, avec les rôles lus dans la matrice des droits."""
+    return Depends(require_role(roles_for(method, path)))
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    """Toutes les erreurs ont la même forme : {"code": ..., "message": ...}."""
+
+    @app.exception_handler(HTTPException)
+    async def http_error(_: Request, exc: HTTPException) -> JSONResponse:
+        detail = exc.detail if isinstance(exc.detail, dict) else {"code": f"HTTP_{exc.status_code}", "message": str(exc.detail)}
+        return JSONResponse(detail, status_code=exc.status_code, headers=exc.headers)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        fields = [{"field": ".".join(str(p) for p in e["loc"][1:]), "message": e["msg"]} for e in exc.errors()]
+        return error("VALIDATION_ERROR", "Données envoyées invalides.", 422, fields=fields)

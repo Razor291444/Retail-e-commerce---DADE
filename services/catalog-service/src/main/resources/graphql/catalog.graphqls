@@ -18,6 +18,8 @@ scalar JSON
 scalar DateTime
 
 enum ProductStatus {
+  "Créé, en attente de sa ligne de stock : pas encore vendable"
+  PENDING
   "Visible et vendable"
   ACTIVE
   "Archivé : n'est plus vendu, mais reste lisible pour les anciennes commandes"
@@ -49,11 +51,20 @@ type ProductPage {
 }
 
 input ProductFilter {
-  "Recherche plein texte sur le nom et la marque"
+  "Recherche plein texte (nom, description, marque) ou code-barres exact"
   search: String
   category: String
   "Par défaut : ACTIVE"
   status: ProductStatus
+  "Plusieurs produits en un seul appel (archivés compris)"
+  productIds: [Int!]
+}
+
+"Stock de départ. Sans entrepôt précisé, le service Stock choisit le moins rempli."
+input InitialStockInput {
+  quantity: Int!
+  warehouseId: Int
+  reorderThreshold: Int
 }
 
 input CreateProductInput {
@@ -65,6 +76,7 @@ input CreateProductInput {
   priceCents: Int!
   imageUrl: String
   attributes: JSON
+  initialStock: InitialStockInput
 }
 
 "Tous les champs sont facultatifs : seuls ceux envoyés sont modifiés."
@@ -86,10 +98,17 @@ type Query {
   "Liste paginée (limit entre 1 et 100)."
   products(filter: ProductFilter, limit: Int = 20, offset: Int = 0): ProductPage!
     @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account", "customer"])
+
+  "Catégories des produits en vente, pour les filtres."
+  categories: [String!]!
+    @requiresRole(roles: ["admin", "catalog_manager", "analyst", "logistics", "service_account", "customer"])
 }
 
 type Mutation {
-  "Crée un produit ; productId est attribué par le service. Événement : product_created"
+  """
+  Crée un produit au statut PENDING et publie product_created. Le service Stock crée la ligne de stock :
+  le produit devient ACTIVE, ou il est annulé si le stock échoue (saga).
+  """
   createProduct(input: CreateProductInput!): Product!
     @requiresRole(roles: ["admin", "catalog_manager"])
 
@@ -101,7 +120,11 @@ type Mutation {
   archiveProduct(productId: Int!): Product!
     @requiresRole(roles: ["admin", "catalog_manager"])
 
-  "Supprime définitivement un produit jamais commandé ; sinon erreur CONFLICT."
+  "Remet en vente un produit archivé."
+  restoreProduct(productId: Int!): Product!
+    @requiresRole(roles: ["admin", "catalog_manager"])
+
+  "Supprime un produit archivé et jamais commandé ; sinon erreur CONFLICT. Événement : product_deleted"
   deleteProduct(productId: Int!): Boolean!
-    @requiresRole(roles: ["admin"])
+    @requiresRole(roles: ["admin", "catalog_manager"])
 }

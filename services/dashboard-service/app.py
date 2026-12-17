@@ -1,174 +1,102 @@
+"""API Dashboard : sert les calculs de Spark, les alertes, le catalogue du Data Lake et la santé des services."""
 from __future__ import annotations
 
-import json
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-import psycopg
-from fastapi import FastAPI, HTTPException, Query, status
+import httpx
+from fastapi import FastAPI, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from common.messaging import KafkaOutboxRuntime
+import platform_health
+import repository
+from common.database import pool
+from common.messaging import KafkaOutbox
 from common.observability import configure_observability
+from common.permissions import matrix
+from common.security import allow, install_error_handlers
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL", "postgresql://remarket:remarket@localhost:5432/remarket"
-)
-KAFKA_BOOTSTRAP_SERVERS = os.getenv(
-    "KAFKA_BOOTSTRAP_SERVERS", "localhost:29092"
-)
-
-kafka_runtime = KafkaOutboxRuntime(
-    database_url=DATABASE_URL,
-    bootstrap_servers=KAFKA_BOOTSTRAP_SERVERS,
-    outbox_table="analytics.clickstream_outbox",
-    source="clickstream-api",
-)
+ALERT_TYPES = Literal["stock_nearout", "payment_failed", "order_spike", "cart_abandoned", "warehouse_saturation"]
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
-    kafka_runtime.start()
-    try:
+async def lifespan(app: FastAPI):
+    pool.open()
+    outbox = KafkaOutbox(pool, os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:9092"), "analytics.clickstream_outbox", "clickstream-api")
+    outbox.start()
+    async with httpx.AsyncClient() as client:
+        app.state.http = client
         yield
-    finally:
-        kafka_runtime.stop()
+    outbox.stop()
+    pool.close()
 
 
-app = FastAPI(title="ReMarket Alerts", version="1.0.0", lifespan=lifespan)
-configure_observability(app, "alerts-service")
+app = FastAPI(title="Market - Dashboard", version="1.0.0", lifespan=lifespan)
+configure_observability(app, "dashboard-service")
+install_error_handlers(app)
 
 
-class ClickstreamRequest(BaseModel):
+@app.get("/health", include_in_schema=False)
+def health() -> dict[str, str]:
+    with pool.connection() as conn:
+        conn.execute("SELECT 1")
+    return {"status": "ok", "service": "dashboard-service"}
+
+
+@app.get("/v1/dashboard/summary", dependencies=[allow("GET", "/v1/dashboard/summary")])
+def summary():
+    return repository.summary()
+
+
+@app.get("/v1/dashboard/product-sales", dependencies=[allow("GET", "/v1/dashboard/product-sales")])
+def product_sales(product_ids: Annotated[list[int], Query(min_length=1, max_length=100)], hours: int = Query(default=24, ge=1, le=168)):
+    return {"hours": hours, "items": repository.product_sales(product_ids, hours)}
+
+
+@app.get("/v1/alerts", dependencies=[allow("GET", "/v1/alerts")])
+def alerts(type: ALERT_TYPES | None = None, limit: int = Query(default=20, ge=1, le=100), offset: int = Query(default=0, ge=0)):
+    return repository.alerts(type, limit, offset)
+
+
+@app.get("/v1/lake", dependencies=[allow("GET", "/v1/lake")])
+def lake():
+    return repository.lake()
+
+
+@app.post("/v1/lake/runs", status_code=202)
+def run_lake(claims: dict = allow("POST", "/v1/lake/runs")):
+    if not repository.request_lake_run(claims["sub"]):
+        raise HTTPException(409, {"code": "ALREADY_REQUESTED", "message": "Un traitement est déjà demandé."})
+    return {"status": "requested"}
+
+
+@app.get("/v1/platform/health", dependencies=[allow("GET", "/v1/platform/health")])
+async def platform():
+    try:
+        return await platform_health.collect(app.state.http, repository.stream_freshness())
+    except httpx.HTTPError as exc:
+        raise HTTPException(503, {"code": "PROMETHEUS_UNAVAILABLE", "message": "Prometheus ne répond pas."}) from exc
+
+
+@app.get("/v1/access/matrix", dependencies=[allow("GET", "/v1/access/matrix")])
+def access_matrix():
+    return {"rules": matrix()}
+
+
+class ClickEvent(BaseModel):
     event: Literal["QR_SCAN", "CART_ADD", "PRODUCT_VIEW", "CHECKOUT_STARTED"]
     timestamp: datetime
-    data: dict[str, Any] = Field(default_factory=dict)
+    session_id: str = Field(min_length=8, max_length=64)
+    data: dict[str, int | float | str | bool | None] = Field(default_factory=dict, max_length=20)
 
 
-EVENT_TYPES = {
-    "QR_SCAN": "product_viewed",
-    "CART_ADD": "cart_item_added",
-    "PRODUCT_VIEW": "product_viewed",
-    "CHECKOUT_STARTED": "checkout_started",
-}
+EVENT_TYPES = {"QR_SCAN": "product_viewed", "PRODUCT_VIEW": "product_viewed", "CART_ADD": "cart_item_added", "CHECKOUT_STARTED": "checkout_started"}
 
 
-@app.get("/health")
-def health() -> dict[str, str]:
-    with psycopg.connect(DATABASE_URL) as conn:
-        conn.execute("SELECT 1")
-    return {"status": "ok", "service": "alerts"}
-
-
-@app.get("/api/alerts")
-def list_alerts(
-    active_only: bool = True,
-    alert_type: str | None = None,
-    search: str | None = None,
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-) -> dict[str, Any]:
-    if search is not None and len(search) > 100:
-        raise HTTPException(422, "search must be at most 100 characters")
-    normalized_search = search.strip() if search and search.strip() else None
-    search_pattern = f"%{normalized_search}%" if normalized_search else None
-    with psycopg.connect(DATABASE_URL) as conn:
-        total = conn.execute(
-            """
-            SELECT count(*) FROM analytics.alerts
-            WHERE (%s = false OR resolved_at IS NULL)
-              AND COALESCE(details->>'session_id', '') NOT LIKE 'demo-%%'
-              AND (%s::text IS NULL OR alert_type=%s::text)
-              AND (%s::text IS NULL OR title ILIKE %s OR message ILIKE %s
-                   OR alert_type ILIKE %s OR source ILIKE %s)
-            """,
-            (
-                active_only,
-                alert_type,
-                alert_type,
-                normalized_search,
-                search_pattern,
-                search_pattern,
-                search_pattern,
-                search_pattern,
-            ),
-        ).fetchone()[0]
-        rows = conn.execute(
-            """
-            SELECT id, alert_type, severity, title, message, source, occurred_at,
-                   details, created_at, resolved_at
-            FROM analytics.alerts
-            WHERE (%s = false OR resolved_at IS NULL)
-              AND COALESCE(details->>'session_id', '') NOT LIKE 'demo-%%'
-              AND (%s::text IS NULL OR alert_type=%s::text)
-              AND (%s::text IS NULL OR title ILIKE %s OR message ILIKE %s
-                   OR alert_type ILIKE %s OR source ILIKE %s)
-            ORDER BY occurred_at DESC, id DESC
-            LIMIT %s OFFSET %s
-            """,
-            (
-                active_only,
-                alert_type,
-                alert_type,
-                normalized_search,
-                search_pattern,
-                search_pattern,
-                search_pattern,
-                search_pattern,
-                limit,
-                offset,
-            ),
-        ).fetchall()
-    return {
-        "items": [
-            {
-                "id": str(row[0]),
-                "type": row[1],
-                "severity": row[2],
-                "title": row[3],
-                "message": row[4],
-                "source": row[5],
-                "occurred_at": row[6].astimezone(timezone.utc).isoformat(),
-                "details": row[7],
-                "created_at": row[8].astimezone(timezone.utc).isoformat(),
-                "resolved_at": row[9].astimezone(timezone.utc).isoformat()
-                if row[9]
-                else None,
-            }
-            for row in rows
-        ],
-        "total": total,
-        "limit": limit,
-        "offset": offset,
-    }
-
-
-@app.post(
-    "/v1/clickstream-events",
-    status_code=status.HTTP_202_ACCEPTED,
-)
-def publish_clickstream_event(event: ClickstreamRequest) -> dict[str, str]:
-    event_type = EVENT_TYPES[event.event]
-    session_id = event.data.get("session_id")
-    if event_type in {"cart_item_added", "checkout_started"} and not session_id:
-        raise HTTPException(422, "data.session_id is required for cart events")
-    payload = {**event.data}
-    occurred_at = event.timestamp
-    if occurred_at.tzinfo is None:
-        occurred_at = occurred_at.replace(tzinfo=timezone.utc)
-    if session_id:
-        payload["session_id"] = str(session_id)
-    key = str(session_id or payload.get("productId") or "anonymous")
-    with psycopg.connect(DATABASE_URL) as conn:
-        event_id = conn.execute(
-            """
-            INSERT INTO analytics.clickstream_outbox
-                (topic, message_key, event_type, payload, occurred_at)
-            VALUES ('clickstream-events', %s, %s, %s::jsonb, %s)
-            RETURNING event_id
-            """,
-            (key, event_type, json.dumps(payload), occurred_at),
-        ).fetchone()[0]
-    return {"status": "accepted", "event_id": str(event_id)}
+@app.post("/v1/clickstream-events", status_code=202, dependencies=[allow("POST", "/v1/clickstream-events")])
+def clickstream(body: ClickEvent) -> dict[str, Any]:
+    # L'horloge du téléphone peut être fausse : on n'accepte jamais une date dans le futur.
+    occurred_at = min(body.timestamp if body.timestamp.tzinfo else body.timestamp.replace(tzinfo=timezone.utc), datetime.now(timezone.utc))
+    return {"status": "accepted", "event_id": repository.record_click(EVENT_TYPES[body.event], body.session_id, body.data, occurred_at)}

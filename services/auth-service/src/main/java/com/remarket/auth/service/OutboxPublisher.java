@@ -33,14 +33,15 @@ public class OutboxPublisher {
     public void publishPending() {
         transactions.executeWithoutResult(status -> {
             List<OutboxEvent> events = jdbc.query(
-                    "SELECT id, payload::text AS payload FROM auth.outbox "
+                    "SELECT id, COALESCE(aggregate_id, id::text) AS message_key, payload::text AS payload FROM auth.outbox "
                             + "WHERE published_at IS NULL ORDER BY created_at "
                             + "LIMIT 50 FOR UPDATE SKIP LOCKED",
                     (result, row) -> new OutboxEvent(
-                            result.getObject("id", UUID.class), result.getString("payload")));
+                            result.getObject("id", UUID.class), result.getString("message_key"),
+                            result.getString("payload")));
             for (OutboxEvent event : events) {
                 try {
-                    kafka.send(topic, event.id().toString(), event.payload())
+                    kafka.send(topic, event.messageKey(), event.payload())
                             .get(10, TimeUnit.SECONDS);
                 } catch (Exception exception) {
                     throw new IllegalStateException("Unable to publish authentication outbox event", exception);
@@ -50,6 +51,6 @@ public class OutboxPublisher {
         });
     }
 
-    private record OutboxEvent(UUID id, String payload) {
+    private record OutboxEvent(UUID id, String messageKey, String payload) {
     }
 }

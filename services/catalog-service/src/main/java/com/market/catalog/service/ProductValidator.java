@@ -1,5 +1,6 @@
 package com.market.catalog.service;
 
+import com.market.catalog.dto.InitialStockInput;
 import com.market.catalog.exception.CatalogException;
 import com.market.catalog.exception.ErrorCode;
 import java.util.regex.Pattern;
@@ -32,6 +33,16 @@ public class ProductValidator {
         if (priceCents == null || priceCents < 0) {
             throw invalid("Le prix doit être un entier positif ou nul, en centimes");
         }
+    }
+
+    public void requireStock(InitialStockInput stock) {
+        if (stock != null && (negative(stock.quantity()) || negative(stock.reorderThreshold()))) {
+            throw invalid("Le stock initial et le seuil doivent être positifs ou nuls");
+        }
+    }
+
+    private static boolean negative(Integer value) {
+        return value != null && value < 0;
     }
 
     private CatalogException invalid(String message) {

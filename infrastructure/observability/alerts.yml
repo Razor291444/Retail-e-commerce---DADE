@@ -1,108 +1,54 @@
+# Affichées dans l'onglet Observabilité et dans Grafana.
 groups:
-  - name: remarket-observability
+  - name: market
     rules:
-      - alert: ObservabilityTargetDown
+      - alert: ServiceArrete
         expr: up == 0
+        for: 15s
+        labels: {severity: critical}
+        annotations: {summary: "{{ $labels.job }} ne répond plus"}
+
+      - alert: TropDErreurs
+        expr: |
+          (sum by (job) (rate(http_server_errors_total[1m])) / sum by (job) (rate(http_server_requests_total[1m])) > 0.05)
+          or (sum by (job) (rate(http_server_requests_seconds_count{status=~"5.."}[1m]))
+              / sum by (job) (rate(http_server_requests_seconds_count[1m])) > 0.05)
+        for: 30s
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.job }} : plus de 5 % d'erreurs"}
+
+      - alert: ReponsesLentes
+        expr: |
+          histogram_quantile(0.95, sum by (job, le) (rate(http_server_request_duration_seconds_bucket[1m]))
+            or sum by (job, le) (rate(http_server_requests_seconds_bucket{uri!~"/actuator.*"}[1m]))) > 0.5
         for: 2m
-        labels:
-          severity: critical
-        annotations:
-          summary: "Prometheus target {{ $labels.job }} is unavailable"
-          description: "Target {{ $labels.instance }} has not responded to scrapes for 2 minutes."
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.job }} : 5 % des requêtes dépassent 500 ms"}
 
-      - alert: ApiServerErrorRateHigh
-        expr: |
-          (
-            sum by (service) (rate(http_server_errors_total[5m]))
-            /
-            clamp_min(sum by (service) (rate(http_server_requests_total[5m])), 0.001)
-          ) > 0.05
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "HTTP 5xx ratio is above 5% for {{ $labels.service }}"
-          description: "The service has returned more than 5% 5xx responses for 5 minutes."
+      - alert: DisjoncteurOuvert
+        expr: circuit_breaker_state == 2
+        labels: {severity: warning}
+        annotations: {summary: "Commandes n'appelle plus {{ $labels.dependency }}"}
 
-      - alert: ApiP95LatencyHigh
-        expr: |
-          histogram_quantile(
-            0.95,
-            sum by (service, le) (rate(http_server_request_duration_seconds_bucket[5m]))
-          ) > 1
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "HTTP p95 latency is above 1 second for {{ $labels.service }}"
-          description: "The p95 request duration exceeded the configured threshold."
+      - alert: RetardKafka
+        expr: sum by (query) (remarket_stream_kafka_lag_messages) > 1000
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.query }} : plus de 1000 messages de retard"}
 
-      - alert: SpringApiServerErrorRateHigh
-        expr: |
-          (
-            sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
-            /
-            clamp_min(sum by (application) (rate(http_server_requests_seconds_count[5m])), 0.001)
-          ) > 0.05
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "HTTP 5xx ratio is above 5% for {{ $labels.application }}"
-          description: "The Spring service has returned more than 5% 5xx responses for 5 minutes."
+      - alert: StreamingBloque
+        expr: time() - max(remarket_stream_last_batch_timestamp_seconds) > 120
+        for: 1m
+        labels: {severity: critical}
+        annotations: {summary: "Spark n'a traité aucun lot depuis 2 minutes"}
 
-      - alert: SpringApiP95LatencyHigh
-        expr: |
-          histogram_quantile(
-            0.95,
-            sum by (application, le) (rate(http_server_requests_seconds_bucket[5m]))
-          ) > 1
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "HTTP p95 latency is above 1 second for {{ $labels.application }}"
-          description: "The Spring service p95 request duration exceeded the configured threshold."
+      - alert: OutboxPleine
+        expr: sum by (source) (outbox_pending_events) >= 100
+        for: 1m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.source }} n'arrive plus à envoyer ses événements à Kafka"}
 
-      - alert: KafkaConsumerLagHigh
-        expr: remarket_stream_kafka_lag_messages > 1000
-        for: 5m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Kafka lag is high for Spark query {{ $labels.query }}"
-          description: "The query is more than 1000 offsets behind latest for 5 minutes."
-
-      - alert: SparkStreamingBatchStalled
-        expr: time() - remarket_stream_last_batch_timestamp_seconds > 120
-        for: 2m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Spark query {{ $labels.query }} has not completed a batch recently"
-          description: "No completed batch has been observed for more than 2 minutes."
-
-      - alert: SparkProcessRestarted
-        expr: changes(process_start_time_seconds{job="spark-streaming"}[10m]) > 0
-        labels:
-          severity: critical
-        annotations:
-          summary: "Spark restarted during the last 10 minutes"
-          description: "Inspect Spark logs and confirm checkpoint recovery."
-
-      - alert: DataLakeOutboxBacklogHigh
-        expr: remarket_datalake_outbox_pending_events > 1000
-        for: 10m
-        labels:
-          severity: warning
-        annotations:
-          summary: "Data Lake order-event backlog is high"
-          description: "More than 1000 events have remained pending for 10 minutes."
-
-      - alert: DataLakeWorkerRestarted
-        expr: changes(process_start_time_seconds{job="data-lake"}[10m]) > 0
-        labels:
-          severity: critical
-        annotations:
-          summary: "The Data Lake worker restarted during the last 10 minutes"
-          description: "Inspect worker logs and validate the latest successful ingestion."
+      - alert: DataLakeEnEchec
+        expr: increase(remarket_datalake_runs_total{status="failure"}[30m]) > 0
+        labels: {severity: warning}
+        annotations: {summary: "Le dernier traitement du Data Lake a échoué"}

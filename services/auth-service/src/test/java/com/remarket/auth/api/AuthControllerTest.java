@@ -88,7 +88,7 @@ class AuthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Access-Control-Allow-Origin", EXPO_WEB_ORIGIN))
                 .andExpect(header().string("Access-Control-Allow-Methods", containsString("POST")))
-                .andExpect(header().string("Access-Control-Allow-Headers", containsString("X-Request-ID")));
+                .andExpect(header().string("Access-Control-Allow-Headers", containsString("x-request-id")));
     }
 
     @Test

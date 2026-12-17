@@ -139,6 +139,8 @@ public class PaymentService {
         Map<String, Object> event = Map.of(
                 "event_id", UUID.randomUUID().toString(),
                 "event_type", eventType,
+                "event_version", 1,
+                "source", "payment-service",
                 "occurred_at", Instant.now().toString(),
                 "correlation_id", correlationId,
                 "payload", payload);
@@ -148,7 +150,7 @@ public class PaymentService {
                             + "VALUES (?, ?, ?, CAST(? AS jsonb))",
                     UUID.fromString((String) event.get("event_id")),
                     eventType,
-                    payment.id().toString(),
+                    payment.order_id().toString(),
                     objectMapper.writeValueAsString(event));
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Unable to serialize payment event", exception);

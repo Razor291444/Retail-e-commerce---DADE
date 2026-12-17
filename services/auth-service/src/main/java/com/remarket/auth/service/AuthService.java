@@ -28,7 +28,7 @@ import com.remarket.auth.api.TooManyOtpAttemptsException;
 
 @Service
 public class AuthService {
-    private static final String INVALID_CREDENTIALS = "Invalid credentials";
+    private static final String INVALID_CREDENTIALS = "Session expirée, reconnectez-vous.";
     private final JdbcTemplate jdbc;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
@@ -209,20 +209,60 @@ public class AuthService {
     }
 
     @Transactional
-    public void assignRole(UUID userId, String roleName) {
-        List<Long> roleIds = jdbc.query(
-                "SELECT id FROM auth.roles WHERE name = ?",
-                (result, row) -> result.getLong("id"), roleName.toLowerCase());
-        if (roleIds.isEmpty()) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "Role not found");
+    public UserView createUser(String email, String password, String roleName, UUID adminId) {
+        long roleId = roleId(roleName);
+        UUID userId = UUID.randomUUID();
+        String normalizedEmail = email.toLowerCase(java.util.Locale.ROOT);
+        int inserted = jdbc.update(
+                "INSERT INTO auth.users (id, email, password_hash) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING",
+                userId, normalizedEmail, passwordEncoder.encode(password));
+        if (inserted == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "Un compte existe déjà avec cet email.");
         }
-        int userCount = jdbc.queryForObject(
-                "SELECT count(*) FROM auth.users WHERE id = ?", Integer.class, userId);
-        if (userCount == 0) {
-            throw new ApiException(HttpStatus.NOT_FOUND, "User not found");
+        jdbc.update("INSERT INTO auth.user_roles (user_id, role_id) VALUES (?, ?)", userId, roleId);
+        recordAudit("user_created", adminId, "/v1/admin/users", 201);
+        return new UserView(userId, normalizedEmail, true, List.of(roleName));
+    }
+
+    /** Donne un seul rôle à l'utilisateur. Ses sessions sont fermées : l'ancien rôle ne survit pas au refresh. */
+    @Transactional
+    public void assignRole(UUID userId, String roleName, UUID adminId) {
+        long roleId = roleId(roleName);
+        requireOtherUser(userId, adminId);
+        jdbc.update("DELETE FROM auth.user_roles WHERE user_id = ?", userId);
+        jdbc.update("INSERT INTO auth.user_roles (user_id, role_id) VALUES (?, ?)", userId, roleId);
+        revokeSessions(userId);
+        recordAudit("role_changed", adminId, "/v1/admin/roles", 204);
+    }
+
+    @Transactional
+    public void setActive(UUID userId, boolean active, UUID adminId) {
+        requireOtherUser(userId, adminId);
+        jdbc.update("UPDATE auth.users SET is_active = ? WHERE id = ?", active, userId);
+        revokeSessions(userId);
+        recordAudit(active ? "user_enabled" : "user_disabled", adminId, "/v1/admin/users/{id}", 204);
+    }
+
+    private long roleId(String roleName) {
+        return jdbc.query("SELECT id FROM auth.roles WHERE name = ?",
+                        (result, row) -> result.getLong("id"), roleName.toLowerCase(java.util.Locale.ROOT))
+                .stream().findFirst()
+                .orElseThrow(() -> new ApiException(HttpStatus.NOT_FOUND, "Rôle inconnu."));
+    }
+
+    /** Un administrateur ne peut pas se bloquer lui-même : la plateforme garderait zéro administrateur. */
+    private void requireOtherUser(UUID userId, UUID adminId) {
+        if (userId.equals(adminId)) {
+            throw new ApiException(HttpStatus.CONFLICT, "Vous ne pouvez pas modifier votre propre accès.");
         }
-        jdbc.update("INSERT INTO auth.user_roles (user_id, role_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
-                userId, roleIds.getFirst());
+        Integer count = jdbc.queryForObject("SELECT count(*) FROM auth.users WHERE id = ?", Integer.class, userId);
+        if (count == null || count == 0) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "Utilisateur introuvable.");
+        }
+    }
+
+    private void revokeSessions(UUID userId) {
+        jdbc.update("UPDATE auth.refresh_tokens SET revoked = TRUE WHERE user_id = ? AND revoked = FALSE", userId);
     }
 
     private LoginResult otpFailure(String requestId) {
@@ -281,6 +321,8 @@ public class AuthService {
         Map<String, Object> event = Map.of(
                 "event_id", UUID.randomUUID().toString(),
                 "event_type", type,
+                "event_version", 1,
+                "source", "auth-service",
                 "occurred_at", Instant.now().toString(),
                 "correlation_id", correlationId,
                 "payload", payload);

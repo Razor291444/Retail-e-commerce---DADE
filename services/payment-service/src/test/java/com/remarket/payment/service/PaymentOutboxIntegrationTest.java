@@ -59,6 +59,7 @@ class PaymentOutboxIntegrationTest {
         registry.add("outbox.topic", () -> TOPIC);
         registry.add("outbox.poll-interval-ms", () -> 60_000);
         registry.add("payment.simulation.enabled", () -> true);
+        registry.add("spring.profiles.active", () -> "test");
     }
 
     @Autowired

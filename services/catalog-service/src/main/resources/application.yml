@@ -11,12 +11,15 @@ spring:
   graphql:
     http:
       path: /v1/graphql   # API versionnée, comme exigé
-    graphiql:
-      enabled: true
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
     producer:
       acks: all            # confirmé seulement si copié sur 2 brokers minimum
+
+    consumer:
+      auto-offset-reset: earliest
+security:
+  jwk-set-uri: ${AUTH_JWKS_URI:http://localhost:8005/.well-known/jwks.json}
 
 server:
   port: 8000              # docker-compose expose 8082 -> 8000
@@ -39,7 +42,8 @@ management:
         http.server.requests: true
 
 catalog:
+  stock-saga:
+    enabled: true         # faux seulement dans les tests sans Kafka
   outbox:
     topic: catalog-events
     poll-interval-ms: 1000
-    

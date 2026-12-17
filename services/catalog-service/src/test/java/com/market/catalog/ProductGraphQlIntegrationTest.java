@@ -15,14 +15,17 @@ import org.springframework.data.mongodb.core.MongoTemplate;
 import org.springframework.graphql.ExecutionGraphQlService;
 import org.springframework.graphql.test.tester.ExecutionGraphQlServiceTester;
 import org.springframework.graphql.test.tester.GraphQlTester;
+import org.springframework.security.test.context.support.WithMockUser;
 import com.market.catalog.entity.OutboxEventEntity;
+import com.market.catalog.service.ProductService;
 import java.util.List;
 
 /**
  * Teste le parcours complet : requête GraphQL -> controller -> service -> MongoDB (réel, dans Docker).
  */
 @Import(TestcontainersConfiguration.class)
-@SpringBootTest(properties = "catalog.outbox.relay-enabled=false")
+@SpringBootTest(properties = {"catalog.outbox.relay-enabled=false", "catalog.stock-saga.enabled=false"})
+@WithMockUser(roles = "CATALOG_MANAGER")
 class ProductGraphQlIntegrationTest {
 
     private static final String CREATE = """
@@ -39,6 +42,9 @@ class ProductGraphQlIntegrationTest {
 
     @Autowired
     private MongoTemplate mongo;
+
+    @Autowired
+    private ProductService products;
 
     private GraphQlTester graphQl;
 
@@ -70,6 +76,47 @@ class ProductGraphQlIntegrationTest {
                 .path("product.name").entity(String.class).isEqualTo("Chocolat noir 100 g")
                 .path("product.priceCents").entity(Integer.class).isEqualTo(249)
                 .path("product.status").entity(String.class).isEqualTo("ACTIVE");
+    }
+
+    @Test
+    @WithMockUser(roles = "ANALYST")
+    void analystCanReadButNotWrite() {
+        graphQl.document("{ products { totalCount } }").execute().path("products.totalCount").entity(Integer.class).isEqualTo(0);
+        graphQl.document(CREATE)
+                .variable("barcode", "1234567890123").variable("name", "X").variable("price", 5)
+                .execute()
+                .errors().satisfy(errors -> assertThat(errors)
+                        .anyMatch(e -> "FORBIDDEN".equals(e.getExtensions().get("code"))));
+        assertThat(mongo.getCollection("catalog").countDocuments()).isZero();
+    }
+
+    @Test
+    void orderedProductCannotBeDeleted() {
+        Integer id = create("1234567890123", "Produit commandé", 100);
+        products.markOrdered(List.of(id));
+        products.archive(id);
+        graphQl.document("mutation { deleteProduct(productId: " + id + ") }")
+                .execute()
+                .errors().satisfy(errors -> assertThat(errors)
+                        .anyMatch(e -> "CONFLICT".equals(e.getExtensions().get("code"))));
+    }
+
+    @Test
+    void failedStockCancelsThePendingProduct() {
+        Integer id = create("1234567890123", "Produit en attente", 100);
+        mongo.getCollection("catalog").updateOne(new Document("product_id", id),
+                new Document("$set", new Document("status", "pending")));
+        products.cancelCreation(id, "Entrepôt plein");
+        assertThat(products.findByProductId(id)).isEmpty();
+    }
+
+    @Test
+    void barcodeAndPartialNameAreSearchable() {
+        create("1234567890123", "Chocolat noir", 100);
+        for (String text : List.of("1234567890123", "choco")) {
+            graphQl.document("{ products(filter: { search: \"" + text + "\" }) { totalCount } }")
+                    .execute().path("products.totalCount").entity(Integer.class).isEqualTo(1);
+        }
     }
 
     @Test

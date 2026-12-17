@@ -37,6 +37,11 @@ public class ProductEntity {
 
     private Map<String, Object> attributes;   // champ libre
 
+    private Boolean ordered;           // vrai dès la première commande : suppression interdite
+
+    @Field("initial_stock")
+    private Map<String, Object> initialStock;   // stock de départ, gardé pour pouvoir relancer la saga
+
     @Field("created_at")
     private Instant createdAt;
 
@@ -82,6 +87,12 @@ public class ProductEntity {
 
     public Map<String, Object> getAttributes() { return attributes; }
     public void setAttributes(Map<String, Object> attributes) { this.attributes = attributes; }
+
+    public boolean isOrdered() { return Boolean.TRUE.equals(ordered); }
+    public void setOrdered(Boolean ordered) { this.ordered = ordered; }
+
+    public Map<String, Object> getInitialStock() { return initialStock; }
+    public void setInitialStock(Map<String, Object> initialStock) { this.initialStock = initialStock; }
 
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }

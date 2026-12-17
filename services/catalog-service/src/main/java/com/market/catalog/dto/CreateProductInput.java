@@ -11,5 +11,6 @@ public record CreateProductInput(
         String subcategory,
         Integer priceCents,
         String imageUrl,
-        Map<String, Object> attributes) {
+        Map<String, Object> attributes,
+        InitialStockInput initialStock) {
 }
