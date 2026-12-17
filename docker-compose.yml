@@ -119,8 +119,15 @@ services:
     mem_limit: 640m
     restart: unless-stopped
     logging: *logging
-    healthcheck:       # prêt seulement quand le compte du service Catalogue existe
-      test: ["CMD-SHELL", "mongosh --quiet \"mongodb://$$CATALOG_MONGO_USER:$$CATALOG_MONGO_PASSWORD@127.0.0.1/$$MONGO_DB?authSource=$$MONGO_DB\" --eval 'db.catalog.findOne({}, {_id: 1})' >/dev/null"]
+    healthcheck:       # 1re fois : le compte du Catalogue existe-t-il ? Ensuite, simple test du port (mongosh est lourd).
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          if [ -f /tmp/ready ]; then exec 3<>/dev/tcp/127.0.0.1/27017; else
+          timeout -k 1 8 mongosh --quiet "mongodb://$$CATALOG_MONGO_USER:$$CATALOG_MONGO_PASSWORD@127.0.0.1/$$MONGO_DB?authSource=$$MONGO_DB"
+          --eval 'db.catalog.findOne({}, {_id: 1})' >/dev/null && touch /tmp/ready; fi
       interval: 15s
       timeout: 10s
       retries: 12

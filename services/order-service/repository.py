@@ -83,6 +83,7 @@ def _event_items(lines: list[dict[str, Any]]) -> list[dict[str, int]]:
 
 def log_step(order_id: int, step: str, outcome: str, detail: str | None = None) -> None:
     with pool.connection() as conn:
+        conn.execute("SET LOCAL synchronous_commit = off")      # simple journal : inutile d'attendre le disque
         conn.execute("INSERT INTO orders.saga_steps(order_id, step, outcome, detail) VALUES (%s, %s, %s, %s)",
                      (order_id, step, outcome, detail))
 

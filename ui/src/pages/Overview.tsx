@@ -80,8 +80,8 @@ export function Overview({ go, can }: PageProps) {
           <Card title="Produits en tension de stock">
             <Note>{low.error}</Note>
             <div className="scroll"><table>
-              <thead><tr><th>Produit</th><th className="num">Stock restant</th><th className="num">Ventes par heure</th><th>Statut</th></tr></thead>
-              <tbody>{low.data?.map((l) => <tr key={`${l.product_id}-${l.warehouse_id}`}><td>{l.name}</td><td className="num">{l.available_quantity}</td><td className="num">{number(l.speed, 1)}</td>
+              <thead><tr><th>Produit</th><th>Entrepôt</th><th className="num">Stock restant</th><th className="num">Ventes par heure</th><th>Statut</th></tr></thead>
+              <tbody>{low.data?.map((l) => <tr key={`${l.product_id}-${l.warehouse_id}`}><td>{l.name}</td><td>{l.warehouse_name?.replace("Entrepôt ", "")}</td><td className="num">{l.available_quantity}</td><td className="num">{number(l.speed, 1)}</td>
                 <td>{l.available_quantity === 0 ? <Pill tone="bad">Rupture</Pill> : <Pill tone="warn">Bientôt vide</Pill>}</td></tr>)}</tbody>
             </table></div>
             {low.data?.length === 0 && <Empty>Aucun produit en tension.</Empty>}

@@ -323,7 +323,7 @@ public class AuthService {
                 "event_type", type,
                 "event_version", 1,
                 "source", "auth-service",
-                "occurred_at", Instant.now().toString(),
+                "occurred_at", Instant.now().truncatedTo(ChronoUnit.MILLIS).toString(),
                 "correlation_id", correlationId,
                 "payload", payload);
         try {

@@ -18,6 +18,8 @@ from common.permissions import KNOWN_ROLES, roles_for
 
 ACCESS_LOG = logging.getLogger("security.access")
 DENIED = Counter("authz_denied_total", "Requêtes refusées par le contrôle d'accès.", ("status", "reason"))
+for _status, _reason in (("401", "missing_token"), ("401", "invalid_token"), ("403", "insufficient_role"), ("404", "unknown_route")):
+    DENIED.labels(_status, _reason)     # part de 0 : sinon Prometheus ne voit pas le premier refus
 JWKS_URL = os.getenv("AUTH_JWKS_URL", "http://auth-service:8005/.well-known/jwks.json")
 REQUIRED_CLAIMS = ("sub", "roles", "iat", "exp")
 

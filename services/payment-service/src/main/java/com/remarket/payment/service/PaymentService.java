@@ -2,6 +2,7 @@ package com.remarket.payment.service;
 
 import java.util.Arrays;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -141,7 +142,7 @@ public class PaymentService {
                 "event_type", eventType,
                 "event_version", 1,
                 "source", "payment-service",
-                "occurred_at", Instant.now().toString(),
+                "occurred_at", Instant.now().truncatedTo(ChronoUnit.MILLIS).toString(),
                 "correlation_id", correlationId,
                 "payload", payload);
         try {

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -31,7 +32,9 @@ def parse_occurred_at(value: str | datetime) -> datetime:
     if isinstance(value, datetime):
         parsed = value
     else:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        # Java écrit des nanosecondes, Python lit des microsecondes : on garde 6 chiffres.
+        text = re.sub(r"\.(\d+)", lambda m: "." + m.group(1)[:6].ljust(6, "0"), value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text)
     if parsed.tzinfo is None:
         raise ValueError("occurred_at must include a timezone")
     return parsed.astimezone(timezone.utc)

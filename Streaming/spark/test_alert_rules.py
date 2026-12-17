@@ -7,6 +7,7 @@ from alert_rules import (
     cart_is_abandoned,
     is_late_event,
     order_spike_alert,
+    parse_occurred_at,
     payment_alert,
     stock_alert,
 )
@@ -15,6 +16,10 @@ from alert_rules import (
 class AlertRuleTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+
+    def test_dates_from_java_and_python(self):
+        for text in ("2026-12-12T12:00:00Z", "2026-12-12T12:00:00.000000678Z", "2026-12-12T12:00:00.0+00:00"):
+            self.assertEqual(parse_occurred_at(text), self.now)
 
     def test_stock_alert_uses_threshold_from_event(self):
         event = {

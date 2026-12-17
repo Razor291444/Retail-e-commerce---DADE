@@ -193,7 +193,8 @@ def main():
               .when(F.col("e.event_type").isNull(), "event_type manquant")
               .when(~F.coalesce(F.col("e.event_version") == 1, F.lit(False)), "event_version absente ou non supportée")
               .when(F.col("occurred_ts").isNull(), "occurred_at invalide")
-              .when(needs_amount & F.col("p.total_cents").isNull(), "total_cents manquant ou invalide"))
+              .when(needs_amount & F.col("p.total_cents").isNull(), "total_cents manquant ou invalide")
+              .when(needs_amount & (F.col("p.total_cents") < 0), "total_cents négatif"))
     checked = parsed.withColumn("reason", reason)
 
     quarantine = (checked.filter(F.col("reason").isNotNull())

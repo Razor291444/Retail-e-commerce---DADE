@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS orders.kafka_outbox (
 CREATE INDEX IF NOT EXISTS idx_orders_created          ON orders.orders (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_customer_created ON orders.orders (customer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_status_created   ON orders.orders (status, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_order_items_order       ON orders.order_items (order_id, order_created_at);
+DROP INDEX IF EXISTS orders.idx_order_items_order;   -- doublon de la contrainte UNIQUE (order_id, product_id)
 CREATE INDEX IF NOT EXISTS idx_order_items_product     ON orders.order_items (product_id);
 CREATE INDEX IF NOT EXISTS idx_saga_steps_order        ON orders.saga_steps (order_id, id);
 CREATE INDEX IF NOT EXISTS idx_orders_outbox_pending   ON orders.kafka_outbox (occurred_at, event_id) WHERE published_at IS NULL;

@@ -74,7 +74,8 @@ def health() -> dict[str, str]:
 
 
 @app.get("/v1/inventory", dependencies=[allow("GET", "/v1/inventory")])
-def list_stock(product_ids: ProductIds | None = None, warehouse_id: int | None = Query(default=None, gt=0), low_stock: bool = False,
+def list_stock(product_ids: Annotated[list[Annotated[int, Field(gt=0, le=MAX_INT)]] | None, Query(max_length=200)] = None,
+               warehouse_id: int | None = Query(default=None, gt=0), low_stock: bool = False,
                limit: int = Query(default=50, ge=1, le=200), offset: int = Query(default=0, ge=0)):
     return repository.search(product_ids, warehouse_id, low_stock, limit, offset)
 

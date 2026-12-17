@@ -1,6 +1,6 @@
 """Relit une ancienne version d'un jeu de données.
 
-docker compose exec lakehouse /opt/spark/bin/spark-submit /app/time_travel.py consumption/daily_sales 0
+docker compose exec lakehouse /opt/spark/bin/spark-submit --master "local[1]" --driver-memory 512m /app/time_travel.py consumption/daily_sales 0
 """
 import sys
 

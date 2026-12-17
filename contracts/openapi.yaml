@@ -1,1302 +1,428 @@
 openapi: 3.1.0
 info:
-  title: ReMarket Microservices API
+  title: Market - API
   version: 1.0.0
-  summary: Contract-first API definitions for independently developed services
   description: |
-    Contrat REST/GraphQL partagé pour les microservices ReMarket. Les serveurs
-    des opérations sont indépendants : les consommateurs peuvent générer leurs
-    clients et remplacer chaque service par un mock sans importer son code.
+    Contrat de toutes les routes REST, écrit avant le code. Le catalogue est en GraphQL :
+    son contrat est `services/catalog-service/src/main/resources/graphql/catalog.graphqls`.
 
-    Les montants sont exprimés en centimes EUR. Les dates sont au format
-    RFC 3339 en UTC. Les erreurs HTTP suivent le format FastAPI `{detail: ...}`.
-
-    `POST /api/orders` et `POST /api/payments` exigent une clé d'idempotence.
-    Une même clé avec le même payload retrouve la ressource créée; pour une
-    commande, son statut reflète les éventuelles transitions du Saga. Une même
-    clé avec un payload différent retourne 409. Les clés sont limitées à une
-    opération et à un service.
-  contact:
-    name: ReMarket API team
-  license:
-    name: Proprietary
-
+    - **Version** : `/v1` dans l'adresse. Un changement cassant crée `/v2` ; `/v1` reste ouverte pendant la migration.
+    - **Accès** : jeton JWT (15 minutes) dans `Authorization: Bearer ...`. 401 : pas connecté. 403 : mauvais rôle.
+    - **Erreurs** : toujours `{ "code", "message" }`. 429 : trop de requêtes. 503 : service indisponible.
+    - **Montants** : en centimes, en entier. **Dates** : ISO 8601 avec fuseau.
 servers:
-  - url: http://localhost
-    description: API Gateway locale
-
+  - url: /
+    description: Passerelle Traefik (port 80)
+security:
+  - jwt: []
 tags:
-  - name: Health
-  - name: Auth
-  - name: Catalog
-  - name: Inventory
-  - name: Orders
-  - name: Payments
+  - {name: Auth}
+  - {name: Commandes}
+  - {name: Stock}
+  - {name: Paiement}
+  - {name: Dashboard}
+  - {name: Data Lake}
+  - {name: Administration}
 
 paths:
-  /health:
-    get:
-      operationId: healthCheck
-      summary: Vérifier la disponibilité d'un microservice
-      description: Chaque service expose le même chemin avec son propre serveur.
-      tags: [Health]
-      servers:
-        - url: http://localhost:18081
-          description: Auth local
-        - url: http://localhost:18082
-          description: Catalogue local
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://localhost:18084
-          description: Commandes local
-        - url: http://localhost:18085
-          description: Paiements local
-        - url: http://auth-service:8000
-          description: Auth sur le réseau Docker
-        - url: http://catalog-service:8000
-          description: Catalogue sur le réseau Docker
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
-        - url: http://order-service:8000
-          description: Commandes sur le réseau Docker
-        - url: http://payment-service:8000
-          description: Paiements sur le réseau Docker
-      responses:
-        '200':
-          description: Service opérationnel
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HealthResponse'
-              examples:
-                inventory:
-                  value:
-                    status: ok
-                    service: inventory
-        '503':
-          $ref: '#/components/responses/ServiceUnavailable'
-
-  /api/auth/register:
+  /v1/auth/login:
     post:
-      operationId: register
-      summary: Créer un compte client
       tags: [Auth]
-      servers:
-        - url: http://localhost:18081
-          description: Auth local
-        - url: http://auth-service:8000
-          description: Auth sur le réseau Docker
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Credentials'
-            example:
-              email: client@example.com
-              password: "example-password"
+      summary: Se connecter
+      security: []
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Credentials'}}}}
       responses:
-        '201':
-          description: Compte créé et session ouverte
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AuthToken'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-
-  /api/auth/login:
+        '200': {description: Jetons, content: {application/json: {schema: {$ref: '#/components/schemas/Tokens'}}}}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /v1/auth/refresh:
     post:
-      operationId: login
-      summary: Ouvrir une session
       tags: [Auth]
-      servers:
-        - url: http://localhost:18081
-          description: Auth local
-        - url: http://auth-service:8000
-          description: Auth sur le réseau Docker
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/Credentials'
-            example:
-              email: client@example.com
-              password: "example-password"
+      summary: Renouveler le jeton (l'ancien refresh token ne sert plus)
+      security: []
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RefreshToken'}}}}
       responses:
-        '200':
-          description: Session ouverte
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AuthToken'
-        '401':
-          $ref: '#/components/responses/Unauthorized'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-
-  /graphql:
+        '200': {description: Nouveaux jetons, content: {application/json: {schema: {$ref: '#/components/schemas/Tokens'}}}}
+        '401': {$ref: '#/components/responses/Error'}
+  /v1/auth/logout:
     post:
-      operationId: executeCatalogQuery
-      summary: Exécuter une requête GraphQL du catalogue
-      description: |
-        Le catalogue conserve GraphQL. Les champs exposés sont `products(search,
-        limit)` et `product(product_id)`. Exemple de requête :
-
-        `query Search($term: String) { products(search: $term, limit: 20) {
-        product_id barcode name brand category image_url price quantity } }`
-      tags: [Catalog]
-      servers:
-        - url: http://localhost:18082
-          description: Catalogue local
-        - url: http://catalog-service:8000
-          description: Catalogue sur le réseau Docker
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/GraphQLRequest'
-            example:
-              query: "query { product(product_id: 42) { product_id name price } }"
+      tags: [Auth]
+      summary: Se déconnecter
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/RefreshToken'}}}}
       responses:
-        '200':
-          description: Résultat GraphQL; les erreurs GraphQL peuvent coexister avec data
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/GraphQLResponse'
-              example:
-                data:
-                  product:
-                    product_id: 42
-                    barcode: "3017620422003"
-                    name: Pâte à tartiner
-                    brand: Example Foods
-                    category: Epicerie
-                    image_url: https://example.test/product-42.jpg
-                    price: 4.99
-                    quantity: 12
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
+        '204': {description: Session fermée}
+        default: {$ref: '#/components/responses/Error'}
 
-  /api/inventory:
+  /v1/orders:
     get:
-      operationId: listInventory
-      summary: Lister les emplacements de stock
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
+      tags: [Commandes]
+      summary: Lister les commandes
+      description: Un client ne voit que les siennes. L'analyste ne voit pas les noms (RGPD).
       parameters:
-        - name: product_id
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Offset'
+        - {name: status, in: query, schema: {$ref: '#/components/schemas/OrderStatus'}}
+        - {name: search, in: query, description: Nom du client ou référence CMD-000042, schema: {type: string, maxLength: 100}}
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/offset'}
       responses:
         '200':
-          description: Page d'emplacements de stock
+          description: Une page de commandes
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/StockPage'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/OrderSummary'}}}}
+        default: {$ref: '#/components/responses/Error'}
     post:
-      operationId: createStockLocation
-      summary: Créer un emplacement de stock
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
+      tags: [Commandes]
+      summary: Commander (Saga stock, paiement, confirmation)
+      description: Le prix vient du Catalogue, jamais du client. La même clé d'idempotence rend la même commande.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateStockRequest'
-            example:
-              product_id: 42
-              warehouse_id: 1
-              quantity: 50
-              reorder_threshold: 5
+              type: object
+              required: [items]
+              properties:
+                customer_id: {type: integer, minimum: 1, description: Réservé à admin et service_account}
+                items:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items:
+                    type: object
+                    required: [product_id, quantity]
+                    properties:
+                      product_id: {type: integer, minimum: 1}
+                      quantity: {type: integer, minimum: 1, maximum: 1000}
       responses:
-        '201':
-          description: Emplacement créé
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WarehouseStock'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-
-  /api/inventory/{product_id}:
-    parameters:
-      - name: product_id
-        in: path
-        required: true
-        description: Identifiant du produit
-        schema:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
+        '201': {description: Commande payée, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        '200': {description: Commande déjà créée avec cette clé, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        '409': {description: 'INSUFFICIENT_STOCK, PRODUCT_UNAVAILABLE ou IDEMPOTENCY_CONFLICT', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '422': {description: 'PAYMENT_REFUSED (plus de 200 €) ou VALIDATION_ERROR', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        '503': {description: 'STOCK_UNAVAILABLE, PAYMENT_UNAVAILABLE ou ORDER_PENDING (fin automatique)', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/orders/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
     get:
-      operationId: getInventory
-      summary: Lire le stock d'un produit par entrepôt
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
+      tags: [Commandes]
+      summary: Lire une commande et les étapes de sa Saga
       responses:
-        '200':
-          description: Stock agrégé et détail par entrepôt
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/InventoryResponse'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-    put:
-      operationId: legacySetInventory
-      summary: Définir le stock (route historique dépréciée)
-      deprecated: true
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/LegacySetInventoryRequest'
-            example:
-              product_id: 42
-              quantity: 50
-              warehouse_id: 1
-      responses:
-        '200':
-          description: Emplacement créé ou remplacé
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WarehouseStock'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-
-  /api/inventory/{product_id}/warehouses/{warehouse_id}:
-    parameters:
-      - name: product_id
-        in: path
-        required: true
-        schema:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-      - name: warehouse_id
-        in: path
-        required: true
-        schema:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-    get:
-      operationId: getStockLocation
-      summary: Lire un emplacement de stock
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
-      responses:
-        '200':
-          description: Emplacement trouvé
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WarehouseStock'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-    put:
-      operationId: replaceStockLocation
-      summary: Remplacer ou créer un emplacement de stock
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ReplaceStockRequest'
-      responses:
-        '200':
-          description: Emplacement remplacé
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WarehouseStock'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
+        '200': {description: Commande, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/orders/{id}/status:
+    parameters: [{$ref: '#/components/parameters/id'}]
     patch:
-      operationId: patchStockLocation
-      summary: Modifier partiellement un emplacement de stock
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PatchStockRequest'
+      tags: [Commandes]
+      summary: Passer en préparation, puis en livrée
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [status], properties: {status: {enum: [PREPARING, DELIVERED]}}}}}}
       responses:
-        '200':
-          description: Emplacement modifié
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/WarehouseStock'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-    delete:
-      operationId: deleteStockLocation
-      summary: Supprimer un emplacement sans historique de réservation
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
-      responses:
-        '204':
-          description: Emplacement supprimé
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-
-  /api/inventory/reserve:
-    post:
-      operationId: reserveInventory
-      summary: Réserver du stock (route de compatibilité dépréciée)
-      deprecated: true
-      description: |
-        La réservation est conservée jusqu'à la confirmation ou la libération
-        par les événements du Saga. Si warehouse_id est absent, le stock est
-        réparti dans l'ordre des entrepôts. Une insuffisance retourne 409 sans
-        réservation partielle.
-      tags: [Inventory]
-      servers:
-        - url: http://localhost:18083
-          description: Inventaire local
-        - url: http://inventory-service:8000
-          description: Inventaire sur le réseau Docker
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ReserveInventoryRequest'
-            example:
-              order_id: 123
-              product_id: 42
-              quantity: 3
-      responses:
-        '200':
-          description: Répartition du stock réservé
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ReserveInventoryResponse'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-
-  /api/orders:
+        '200': {description: Commande, content: {application/json: {schema: {$ref: '#/components/schemas/Order'}}}}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/customers:
     get:
-      operationId: listOrders
-      summary: Lister et filtrer les commandes
-      tags: [Orders]
-      servers:
-        - url: http://localhost:18084
-          description: Commandes local
-        - url: http://order-service:8000
-          description: Commandes sur le réseau Docker
+      tags: [Commandes]
+      summary: Chercher un client par son nom
       parameters:
-        - name: customer_id
-          in: query
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 2147483647
-        - name: status
-          in: query
-          schema:
-            $ref: '#/components/schemas/OrderStatus'
-        - $ref: '#/components/parameters/Limit'
-        - $ref: '#/components/parameters/Offset'
+        - {name: search, in: query, required: true, schema: {type: string, minLength: 2, maxLength: 100}}
+        - {$ref: '#/components/parameters/limit'}
+      responses:
+        '200': {description: 'Clients : id et nom', content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}
+        default: {$ref: '#/components/responses/Error'}
+
+  /v1/graphql:
+    post:
+      tags: [Commandes]
+      summary: Catalogue produits (GraphQL)
+      description: Lecture pour tous les rôles. Les mutations sont réservées à admin et catalog_manager.
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [query], properties: {query: {type: string}, variables: {type: object}}}}}}
+      responses:
+        '200': {description: 'Réponse GraphQL : data, et errors en cas de refus', content: {application/json: {schema: {type: object}}}}
+        default: {$ref: '#/components/responses/Error'}
+
+  /v1/inventory:
+    get:
+      tags: [Stock]
+      summary: Stock par produit et par entrepôt
+      parameters:
+        - {name: product_ids, in: query, schema: {type: array, maxItems: 200, items: {type: integer}}}
+        - {name: warehouse_id, in: query, schema: {type: integer}}
+        - {name: low_stock, in: query, schema: {type: boolean}}
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/offset'}
       responses:
         '200':
-          description: Page de commandes
+          description: Une page de lignes de stock
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OrderPage'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-    post:
-      operationId: createOrder
-      summary: Accepter une commande pour traitement asynchrone
-      description: |
-        Le total est calculé par le service à partir des quantités et prix
-        unitaires. L'API répond immédiatement avec le statut PENDING; le Saga
-        réserve le stock puis traite le paiement via RabbitMQ. Consultez
-        status_url jusqu'à l'état final.
-      tags: [Orders]
-      servers:
-        - url: http://localhost:18084
-          description: Commandes local
-        - url: http://order-service:8000
-          description: Commandes sur le réseau Docker
+                allOf:
+                  - {$ref: '#/components/schemas/Page'}
+                  - {type: object, properties: {items: {type: array, items: {$ref: '#/components/schemas/StockLine'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/inventory/summary:
+    get:
+      tags: [Stock]
+      summary: Nombre de produits en rupture et presque en rupture
+      responses:
+        '200':
+          description: Synthèse
+          content:
+            application/json:
+              schema: {type: object, properties: {products: {type: integer}, out_of_stock: {type: integer}, low_stock: {type: integer}, out_of_stock_rate_pct: {type: number}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/inventory/availability:
+    get:
+      tags: [Stock]
+      summary: Quantité disponible, tous entrepôts confondus
       parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
+        - {name: product_ids, in: query, required: true, schema: {type: array, minItems: 1, maxItems: 200, items: {type: integer}}}
+      responses:
+        '200': {description: 'product_id et available_quantity', content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/inventory/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [Stock]
+      summary: Stock d'un produit dans chaque entrepôt
+      responses:
+        '200': {description: Stock, content: {application/json: {schema: {type: object, properties: {product_id: {type: integer}, available_quantity: {type: integer}, quantity: {type: integer}, warehouses: {type: array, items: {$ref: '#/components/schemas/StockLine'}}}}}}}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      tags: [Stock]
+      summary: Fixer la quantité en stock
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [quantity], properties: {quantity: {type: integer, minimum: 0}, warehouse_id: {type: integer}, reorder_threshold: {type: integer, minimum: 0}}}}}}
+      responses:
+        '200': {description: Stock à jour, content: {application/json: {schema: {type: object}}}}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/inventory/reservations:
+    post:
+      tags: [Stock]
+      summary: Réserver du stock pour une commande (Saga, étape 1)
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [order_id, items], properties: {order_id: {type: integer}, items: {type: array, items: {type: object, properties: {product_id: {type: integer}, quantity: {type: integer}}}}}}}}}
+      responses:
+        '200': {description: Réservé ; rejouer l'appel ne réserve pas deux fois}
+        '409': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/inventory/reservations/{id}/confirm:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [Stock]
+      summary: Sortir définitivement le stock réservé (Saga, étape 3)
+      responses: {'200': {description: Confirmé}, default: {$ref: '#/components/responses/Error'}}
+  /v1/inventory/reservations/{id}/release:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [Stock]
+      summary: Rendre le stock réservé (annulation de la Saga)
+      responses: {'200': {description: Rendu}, default: {$ref: '#/components/responses/Error'}}
+  /v1/warehouses:
+    get:
+      tags: [Stock]
+      summary: Entrepôts et leur remplissage
+      responses: {'200': {description: Entrepôts, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/warehouses/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    put:
+      tags: [Stock]
+      summary: Changer la capacité d'un entrepôt
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [capacity_units], properties: {capacity_units: {type: integer, minimum: 1}}}}}}
+      responses: {'200': {description: Entrepôt, content: {application/json: {schema: {type: object}}}}, default: {$ref: '#/components/responses/Error'}}
+
+  /v1/payments:
+    post:
+      tags: [Paiement]
+      summary: Encaisser (simulation, Saga étape 2)
+      description: Refusé au-dessus de 20 000 centimes. La même clé ne débite jamais deux fois.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string}}
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [order_id, amount_cents], properties: {order_id: {type: string, format: uuid}, amount_cents: {type: integer, minimum: 1}}}}}}
+      responses:
+        '201': {description: Accepté, content: {application/json: {schema: {$ref: '#/components/schemas/Payment'}}}}
+        '200': {description: Déjà encaissé avec cette clé, content: {application/json: {schema: {$ref: '#/components/schemas/Payment'}}}}
+        '422': {description: Refusé, content: {application/json: {schema: {$ref: '#/components/schemas/Payment'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/payments/{id}:
+    parameters: [{$ref: '#/components/parameters/uuid'}]
+    get:
+      tags: [Paiement]
+      summary: Lire un paiement
+      responses: {'200': {description: Paiement, content: {application/json: {schema: {$ref: '#/components/schemas/Payment'}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/payments/order/{id}:
+    parameters: [{$ref: '#/components/parameters/uuid'}]
+    get:
+      tags: [Paiement]
+      summary: Paiements d'une commande (par payment_reference)
+      responses: {'200': {description: Paiements, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/Payment'}}}}}, default: {$ref: '#/components/responses/Error'}}
+
+  /v1/dashboard/summary:
+    get:
+      tags: [Dashboard]
+      summary: Chiffres du jour calculés par Spark, comparés à hier à la même heure
+      responses: {'200': {description: Indicateurs, content: {application/json: {schema: {type: object}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/dashboard/product-sales:
+    get:
+      tags: [Dashboard]
+      summary: Vitesse de vente des produits
+      parameters:
+        - {name: product_ids, in: query, required: true, schema: {type: array, maxItems: 100, items: {type: integer}}}
+        - {name: hours, in: query, schema: {type: integer, default: 24, maximum: 168}}
+      responses: {'200': {description: Ventes, content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/alerts:
+    get:
+      tags: [Dashboard]
+      summary: Alertes en cours, calculées par Spark
+      parameters:
+        - {name: type, in: query, schema: {enum: [stock_nearout, payment_failed, warehouse_saturation, order_spike, cart_abandoned]}}
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/offset'}
+      responses: {'200': {description: Alertes, content: {application/json: {schema: {$ref: '#/components/schemas/Page'}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/clickstream-events:
+    post:
+      tags: [Dashboard]
+      summary: Envoyer un événement de navigation (web ou mobile)
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateOrderRequest'
-            example:
-              customer_id: 7
-              items:
-                - product_id: 42
-                  product_name: Café
-                  quantity: 2
-                  unit_price_cents: 499
-      responses:
-        '202':
-          description: Commande acceptée pour traitement
-          headers:
-            Idempotent-Replay:
-              $ref: '#/components/headers/IdempotentReplay'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrderAccepted'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
+              type: object
+              required: [event, timestamp, session_id]
+              properties:
+                event: {enum: [QR_SCAN, CART_ADD, PRODUCT_VIEW, CHECKOUT_STARTED]}
+                timestamp: {type: string, format: date-time}
+                session_id: {type: string, minLength: 8, maxLength: 64}
+                data: {type: object}
+      responses: {'202': {description: Accepté}, default: {$ref: '#/components/responses/Error'}}
 
-  /api/orders/{order_id}:
+  /v1/lake:
     get:
-      operationId: getOrder
-      summary: Lire une commande et ses lignes
-      tags: [Orders]
-      servers:
-        - url: http://localhost:18084
-          description: Commandes local
-        - url: http://order-service:8000
-          description: Commandes sur le réseau Docker
-      parameters:
-        - name: order_id
-          in: path
-          required: true
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 9223372036854775807
-      responses:
-        '200':
-          description: Commande trouvée
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OrderDetails'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
+      tags: [Data Lake]
+      summary: Jeux de données, qualité, versions et derniers traitements
+      responses: {'200': {description: Catalogue de données, content: {application/json: {schema: {type: object}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/lake/runs:
+    post:
+      tags: [Data Lake]
+      summary: Lancer un traitement batch
+      responses: {'202': {description: Demandé}, '409': {$ref: '#/components/responses/Error'}, default: {$ref: '#/components/responses/Error'}}
 
+  /v1/platform/health:
+    get:
+      tags: [Administration]
+      summary: Santé des services, retard du temps réel, disjoncteurs
+      responses: {'200': {description: Mesures Prometheus, content: {application/json: {schema: {type: object}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/access/matrix:
+    get:
+      tags: [Administration]
+      summary: Droits de chaque rôle
+      responses: {'200': {description: Matrice, content: {application/json: {schema: {type: object}}}}, default: {$ref: '#/components/responses/Error'}}
+  /v1/admin/users:
+    get:
+      tags: [Administration]
+      summary: Lister les utilisateurs
+      responses: {'200': {description: Utilisateurs, content: {application/json: {schema: {type: array, items: {$ref: '#/components/schemas/User'}}}}}, default: {$ref: '#/components/responses/Error'}}
+    post:
+      tags: [Administration]
+      summary: Créer un utilisateur avec un rôle
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [email, password, role], properties: {email: {type: string, format: email}, password: {type: string, minLength: 12, maxLength: 72}, role: {$ref: '#/components/schemas/Role'}}}}}}
+      responses: {'201': {description: Utilisateur, content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}, '409': {$ref: '#/components/responses/Error'}, default: {$ref: '#/components/responses/Error'}}
+  /v1/admin/users/{id}:
+    parameters: [{$ref: '#/components/parameters/uuid'}]
     patch:
-      operationId: cancelOrder
-      summary: Annuler une commande encore en attente
-      description: Seules les commandes PENDING peuvent être annulées.
-      tags: [Orders]
-      servers:
-        - url: http://localhost:18084
-          description: Commandes local
-        - url: http://order-service:8000
-          description: Commandes sur le réseau Docker
-      parameters:
-        - name: order_id
-          in: path
-          required: true
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 9223372036854775807
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CancelOrderRequest'
-            example:
-              status: CANCELLED
-      responses:
-        '200':
-          description: Commande annulée
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Order'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-    delete:
-      operationId: deleteOrder
-      summary: Annuler logiquement une commande en attente
-      description: Les lignes de commande sont conservées; seules les commandes PENDING sont annulables.
-      tags: [Orders]
-      servers:
-        - url: http://localhost:18084
-          description: Commandes local
-        - url: http://order-service:8000
-          description: Commandes sur le réseau Docker
-      parameters:
-        - name: order_id
-          in: path
-          required: true
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 9223372036854775807
-      responses:
-        '204':
-          description: Commande annulée
-        '404':
-          $ref: '#/components/responses/NotFound'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-
-  /api/payments:
+      tags: [Administration]
+      summary: Bloquer ou débloquer (ferme ses sessions)
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [is_active], properties: {is_active: {type: boolean}}}}}}
+      responses: {'204': {description: Fait}, default: {$ref: '#/components/responses/Error'}}
+  /v1/admin/roles:
     post:
-      operationId: createPayment
-      summary: Créer ou rejouer un paiement
-      description: |
-        Une même clé et un même payload retournent le paiement initial sans
-        créer de second paiement. Réutiliser la clé avec un order_id ou un montant
-        différent retourne 409.
-      tags: [Payments]
-      servers:
-        - url: http://localhost:18085
-          description: Paiements local
-        - url: http://payment-service:8000
-          description: Paiements sur le réseau Docker
-      parameters:
-        - $ref: '#/components/parameters/IdempotencyKey'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreatePaymentRequest'
-            example:
-              order_id: 123
-              amount_cents: 998
-      responses:
-        '201':
-          description: Paiement créé
-          headers:
-            Idempotent-Replay:
-              $ref: '#/components/headers/IdempotentReplay'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Payment'
-        '200':
-          description: Paiement rejoué de manière idempotente
-          headers:
-            Idempotent-Replay:
-              $ref: '#/components/headers/IdempotentReplay'
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Payment'
-        '409':
-          $ref: '#/components/responses/Conflict'
-        '422':
-          $ref: '#/components/responses/ValidationError'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
-
-  /api/payments/{order_id}:
-    get:
-      operationId: getPayment
-      summary: Lire le paiement d'une commande
-      tags: [Payments]
-      servers:
-        - url: http://localhost:18085
-          description: Paiements local
-        - url: http://payment-service:8000
-          description: Paiements sur le réseau Docker
-      parameters:
-        - name: order_id
-          in: path
-          required: true
-          schema:
-            type: integer
-            minimum: 1
-            maximum: 9223372036854775807
-      responses:
-        '200':
-          description: Paiement trouvé
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Payment'
-        '404':
-          $ref: '#/components/responses/NotFound'
-        default:
-          $ref: '#/components/responses/UnexpectedError'
+      tags: [Administration]
+      summary: Changer le rôle d'un utilisateur (ferme ses sessions)
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [user_id, role], properties: {user_id: {type: string, format: uuid}, role: {$ref: '#/components/schemas/Role'}}}}}}
+      responses: {'204': {description: Fait}, default: {$ref: '#/components/responses/Error'}}
 
 components:
+  securitySchemes:
+    jwt: {type: http, scheme: bearer, bearerFormat: JWT RS256}
   parameters:
-    IdempotencyKey:
-      name: Idempotency-Key
-      in: header
-      required: true
-      description: |
-        Clé opaque générée par le client et réutilisée lors des retries de la
-        même opération. Longueur maximale 255 caractères.
-      schema:
-        type: string
-        minLength: 1
-        maxLength: 255
-      example: order-create-7d52b53e
-    Limit:
-      name: limit
-      in: query
-      required: false
-      schema:
-        type: integer
-        minimum: 1
-        maximum: 200
-        default: 50
-    Offset:
-      name: offset
-      in: query
-      required: false
-      schema:
-        type: integer
-        minimum: 0
-        default: 0
-
-  headers:
-    IdempotentReplay:
-      description: "`true` si la réponse provient d'une requête déjà traitée."
-      schema:
-        type: string
-        enum: ['true', 'false']
-
+    id: {name: id, in: path, required: true, schema: {type: integer}}
+    uuid: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+    offset: {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
   responses:
-    ValidationError:
-      description: Corps ou paramètres invalides
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    Unauthorized:
-      description: Identifiants invalides ou accès refusé
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    NotFound:
-      description: Ressource inexistante
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    Conflict:
-      description: Conflit métier, stock insuffisant ou clé réutilisée avec un autre payload
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    DependencyFailure:
-      description: Dépendance d'exécution indisponible
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    ServiceUnavailable:
-      description: Service indisponible
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-    UnexpectedError:
-      description: Erreur inattendue
-      content:
-        application/json:
-          schema:
-            $ref: '#/components/schemas/ErrorResponse'
-
+    Error: {description: Erreur, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:
-    HealthResponse:
+    Error:
       type: object
-      required: [status, service]
+      required: [code, message]
       properties:
-        status:
-          type: string
-          const: ok
-        service:
-          type: string
-          enum: [auth, catalog, inventory, orders, payment]
-
-    Credentials:
-      type: object
-      required: [email, password]
-      additionalProperties: false
-      properties:
-        email:
-          type: string
-          format: email
-        password:
-          type: string
-          minLength: 8
-          writeOnly: true
-
-    AuthToken:
-      type: object
-      required: [access_token, token_type, user_id, email]
-      properties:
-        access_token:
-          type: string
-        token_type:
-          type: string
-          const: bearer
-        user_id:
-          type: integer
-          minimum: 1
-        email:
-          type: string
-          format: email
-
-    GraphQLRequest:
-      type: object
-      required: [query]
-      properties:
-        query:
-          type: string
-          minLength: 1
-        operationName:
-          type: [string, 'null']
-        variables:
-          type: [object, 'null']
-          additionalProperties: true
-
-    GraphQLResponse:
+        code: {type: string, examples: [FORBIDDEN]}
+        message: {type: string, examples: [Votre rôle ne permet pas cette action.]}
+        fields: {type: array, items: {type: object, properties: {field: {type: string}, message: {type: string}}}}
+        order_id: {type: integer}
+    Page: {type: object, properties: {total: {type: integer}, limit: {type: integer}, offset: {type: integer}, items: {type: array}}}
+    Items: {type: object, required: [items], properties: {items: {type: array, items: {type: object}}}}
+    Role: {enum: [admin, catalog_manager, analyst, logistics, customer]}
+    Credentials: {type: object, required: [email, password], properties: {email: {type: string, format: email}, password: {type: string, format: password}}}
+    RefreshToken: {type: object, required: [refresh_token], properties: {refresh_token: {type: string}}}
+    Tokens:
       type: object
       properties:
-        data:
-          type: [object, 'null']
-          properties:
-            product:
-              oneOf:
-                - $ref: '#/components/schemas/CatalogProduct'
-                - type: 'null'
-            products:
-              type: array
-              items:
-                $ref: '#/components/schemas/CatalogProduct'
-          additionalProperties: true
-        errors:
-          type: array
-          items:
-            $ref: '#/components/schemas/GraphQLError'
-
-    CatalogProduct:
+        access_token: {type: string}
+        refresh_token: {type: string}
+        token_type: {const: Bearer}
+        roles: {type: array, items: {type: string}}
+        expires_in: {type: integer, examples: [900]}
+    User: {type: object, properties: {id: {type: string, format: uuid}, email: {type: string}, is_active: {type: boolean}, roles: {type: array, items: {type: string}}}}
+    OrderStatus: {enum: [PENDING, PAID, PREPARING, DELIVERED, PAYMENT_FAILED, CANCELLED]}
+    OrderSummary:
       type: object
       properties:
-        product_id:
-          type: [integer, 'null']
-        barcode:
-          type: string
-        name:
-          type: string
-        brand:
-          type: [string, 'null']
-        category:
-          type: [string, 'null']
-        image_url:
-          type: [string, 'null']
-          format: uri
-        price:
-          type: number
-          minimum: 0
-          description: Prix en euros, contrairement aux champs *_cents des API REST.
-        quantity:
-          type: integer
-          minimum: 0
-
-    GraphQLError:
-      type: object
-      required: [message]
-      properties:
-        message:
-          type: string
-        path:
-          type: array
-          items:
-            oneOf:
-              - type: string
-              - type: integer
-        extensions:
-          type: object
-          additionalProperties: true
-
-    CreateOrderRequest:
-      type: object
-      required: [customer_id, items]
-      description: Chaque product_id ne peut apparaître qu'une fois dans items.
-      properties:
-        customer_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        items:
-          type: array
-          minItems: 1
-          items:
-            $ref: '#/components/schemas/OrderItemInput'
-
-    OrderItemInput:
-      type: object
-      required: [product_id, quantity, unit_price_cents]
-      properties:
-        product_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        product_name:
-          type: [string, 'null']
-        quantity:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        unit_price_cents:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-
+        id: {type: integer}
+        reference: {type: string, examples: [CMD-000042]}
+        status: {$ref: '#/components/schemas/OrderStatus'}
+        total_cents: {type: integer}
+        created_at: {type: string, format: date-time}
+        failure_reason: {type: [string, 'null']}
+        customer_id: {type: integer}
+        customer_name: {type: string}
+        items_count: {type: integer}
     Order:
       type: object
-      required: [id, customer_id, status, total_cents, created_at]
       properties:
-        id:
-          type: integer
-          minimum: 1
-        customer_id:
-          type: integer
-          minimum: 1
-        status:
-          $ref: '#/components/schemas/OrderStatus'
-        total_cents:
-          type: integer
-          minimum: 0
-        created_at:
-          type: string
-          format: date-time
-
-    OrderAccepted:
-      allOf:
-        - $ref: '#/components/schemas/Order'
-        - type: object
-          required: [status_url]
-          properties:
-            status_url:
-              type: string
-              format: uri-reference
-
-    OrderStatus:
-      type: string
-      enum: [PENDING, PAYMENT_PENDING, PAID, PREPARING, PAYMENT_FAILED, DELIVERED, CANCELLED]
-
-    CancelOrderRequest:
+        id: {type: integer}
+        reference: {type: string}
+        status: {$ref: '#/components/schemas/OrderStatus'}
+        total_cents: {type: integer}
+        currency: {const: EUR}
+        payment_reference: {type: string, format: uuid}
+        failure_reason: {type: [string, 'null']}
+        customer_id: {type: integer}
+        customer_name: {type: string}
+        items: {type: array, items: {type: object, properties: {product_id: {type: integer}, product_name: {type: string}, quantity: {type: integer}, unit_price_cents: {type: integer}}}}
+        saga: {type: array, items: {type: object, properties: {step: {type: string}, outcome: {enum: [OK, FAILED, COMPENSATED]}, detail: {type: [string, 'null']}, at: {type: string, format: date-time}}}}
+    StockLine:
       type: object
-      required: [status]
-      additionalProperties: false
       properties:
-        status:
-          type: string
-          const: CANCELLED
-
-    OrderPage:
-      type: object
-      required: [items, total, limit, offset]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/Order'
-        total:
-          type: integer
-          minimum: 0
-        limit:
-          type: integer
-          minimum: 1
-        offset:
-          type: integer
-          minimum: 0
-
-    OrderDetails:
-      allOf:
-        - $ref: '#/components/schemas/Order'
-        - type: object
-          required: [items]
-          properties:
-            items:
-              type: array
-              items:
-                $ref: '#/components/schemas/OrderItem'
-
-    OrderItem:
-      allOf:
-        - $ref: '#/components/schemas/OrderItemInput'
-        - type: object
-          required: [product_name]
-          properties:
-            product_name:
-              type: string
-
-    InventoryResponse:
-      type: object
-      required: [product_id, total_quantity, available_quantity, warehouses]
-      properties:
-        product_id:
-          type: integer
-          minimum: 1
-        total_quantity:
-          type: integer
-          minimum: 0
-        available_quantity:
-          type: integer
-          minimum: 0
-        warehouses:
-          type: array
-          items:
-            $ref: '#/components/schemas/WarehouseStock'
-
-    WarehouseStock:
-      type: object
-      required:
-        - product_id
-        - warehouse_id
-        - quantity
-        - reserved_quantity
-        - available_quantity
-        - reorder_threshold
-        - updated_at
-      properties:
-        product_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        warehouse_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        quantity:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-        reserved_quantity:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-        available_quantity:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-        reorder_threshold:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-        updated_at:
-          type: string
-          format: date-time
-
-    StockPage:
-      type: object
-      required: [items, total, limit, offset]
-      properties:
-        items:
-          type: array
-          items:
-            $ref: '#/components/schemas/WarehouseStock'
-        total:
-          type: integer
-          minimum: 0
-        limit:
-          type: integer
-          minimum: 1
-        offset:
-          type: integer
-          minimum: 0
-
-    CreateStockRequest:
-      type: object
-      required: [product_id, warehouse_id, quantity]
-      properties:
-        product_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        warehouse_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        quantity:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-        reorder_threshold:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-          default: 10
-
-    ReplaceStockRequest:
-      type: object
-      required: [quantity]
-      properties:
-        quantity:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-        reorder_threshold:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-          default: 10
-
-    PatchStockRequest:
-      type: object
-      minProperties: 1
-      properties:
-        quantity:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-        reorder_threshold:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-
-    LegacySetInventoryRequest:
-      type: object
-      required: [product_id, quantity]
-      properties:
-        product_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        quantity:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        warehouse_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-
-    ReserveInventoryRequest:
-      type: object
-      required: [order_id, product_id, quantity]
-      properties:
-        order_id:
-          type: integer
-          minimum: 1
-          maximum: 9223372036854775807
-        product_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        quantity:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        warehouse_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-
-    ReserveInventoryResponse:
-      type: object
-      required: [order_id, allocations]
-      properties:
-        order_id:
-          type: integer
-          minimum: 1
-          maximum: 9223372036854775807
-        allocations:
-          type: array
-          minItems: 1
-          items:
-            $ref: '#/components/schemas/StockAllocation'
-
-    StockAllocation:
-      type: object
-      required: [product_id, warehouse_id, quantity]
-      properties:
-        product_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        warehouse_id:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-        quantity:
-          type: integer
-          minimum: 1
-          maximum: 2147483647
-
-    CreatePaymentRequest:
-      type: object
-      required: [order_id, amount_cents]
-      properties:
-        order_id:
-          type: integer
-          minimum: 1
-          maximum: 9223372036854775807
-        amount_cents:
-          type: integer
-          minimum: 0
-          maximum: 2147483647
-
+        product_id: {type: integer}
+        warehouse_id: {type: integer}
+        warehouse_name: {type: string}
+        quantity: {type: integer}
+        reserved_quantity: {type: integer}
+        available_quantity: {type: integer}
+        reorder_threshold: {type: integer}
+        status: {enum: [OK, FAIBLE, RUPTURE]}
+        updated_at: {type: string, format: date-time}
     Payment:
       type: object
-      required: [id, order_id, amount_cents, status, created_at]
       properties:
-        id:
-          type: integer
-          minimum: 1
-        order_id:
-          type: integer
-          minimum: 1
-          maximum: 9223372036854775807
-        amount_cents:
-          type: integer
-          minimum: 0
-        status:
-          type: string
-          enum: [PENDING, SUCCEEDED, FAILED, REFUNDED]
-        created_at:
-          type: string
-          format: date-time
-
-    ErrorResponse:
-      type: object
-      required: [detail]
-      properties:
-        detail:
-          oneOf:
-            - type: string
-            - type: array
-              items:
-                $ref: '#/components/schemas/ValidationIssue'
-
-    ValidationIssue:
-      type: object
-      required: [loc, msg, type]
-      properties:
-        loc:
-          type: array
-          items:
-            oneOf:
-              - type: string
-              - type: integer
-        msg:
-          type: string
-        type:
-          type: string
+        id: {type: string, format: uuid}
+        order_id: {type: string, format: uuid}
+        amount_cents: {type: integer}
+        currency: {const: EUR}
+        status: {enum: [pending, paid, failed]}
+        failure_reason: {type: [string, 'null'], examples: [AMOUNT_LIMIT_EXCEEDED_200_EUR]}

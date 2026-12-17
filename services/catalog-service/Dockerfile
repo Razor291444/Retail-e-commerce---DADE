@@ -7,7 +7,7 @@ COPY src src
 RUN mvn -B -q package -DskipTests
 
 # Étape 2 : image légère, sans compilateur et sans compte root
-FROM eclipse-temurin:25-jre
+FROM eclipse-temurin:25-jre-jammy
 RUN useradd --system --uid 10001 market
 WORKDIR /app
 COPY --from=build /app/target/*.jar app.jar
