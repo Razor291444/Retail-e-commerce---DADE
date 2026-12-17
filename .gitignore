@@ -12,7 +12,6 @@
 
 # Package Files #
 *.jar
-!mobile/android/gradle/wrapper/gradle-wrapper.jar
 *.war
 *.nar
 *.ear
@@ -36,6 +35,10 @@ secrets/
 
 # Java / Maven
 **/target/
+
+# Projets natifs recréés par Expo à chaque build. À la racine : sous Windows, EAS ne lit pas mobile/.gitignore.
+/mobile/android
+/mobile/ios
 
 # Node.js / React
 **/node_modules/
