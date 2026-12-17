@@ -36,15 +36,26 @@ for _ in $(seq 1 90); do
   sleep 2
 done
 
+# Adresse de cet ordinateur sur le Wi-Fi : Mac, puis Linux, puis Windows (Git Bash).
+address() {
+  case "$(uname -s)" in
+    Darwin) ipconfig getifaddr en0 || ipconfig getifaddr en1 ;;
+    Linux) hostname -I | cut -d" " -f1 ;;
+    *) powershell.exe -NoProfile -Command "(Get-NetIPConfiguration | Where-Object { \$_.IPv4DefaultGateway }).IPv4Address.IPAddress" | tr -d '\r' | head -n 1 ;;
+  esac 2>/dev/null || true
+}
+ip=$(address)
+phone=${ip:+http://$ip}
+
 cat <<TXT
 
 Zando est lancé.
   Site        http://localhost
-$(ip=$(ipconfig getifaddr en0 2>/dev/null || hostname -I 2>/dev/null | cut -d" " -f1) || true; [ -n "${ip:-}" ] && echo "  Téléphone   http://$ip (adresse du serveur à donner à l'application)")
+  Téléphone   ${phone:-introuvable, vérifiez le Wi-Fi} (adresse du serveur à donner à l'application)
   Grafana     http://localhost:3001
   SMS reçus   http://localhost:8091
   Comptes     admin@  catalogue@  analyste@  logistique@  client@market.example
-  Mot de passe : $(grep '^DEMO_PASSWORD=' .env | cut -d= -f2)
+  Mot de passe : ligne DEMO_PASSWORD du fichier .env (pour l'afficher : grep DEMO_PASSWORD .env)
 
 Arrêter sans perdre les données : docker compose stop
 TXT

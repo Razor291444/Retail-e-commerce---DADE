@@ -21,7 +21,7 @@ Sous Windows, lancez cette commande dans Git Bash. Le premier lancement téléch
 | http://localhost:9001 | Fichiers du Data Lake (`RUSTFS_ACCESS_KEY` et `RUSTFS_SECRET_KEY`) |
 | http://localhost/contracts/openapi.yaml | Contrat des API |
 
-Cinq comptes : `admin@`, `catalogue@`, `analyste@`, `logistique@` et `client@market.example`. Leur mot de passe s'affiche à la fin de `./start.sh` (`DEMO_PASSWORD` dans `.env`). On parcourt l'application mobile sans compte : la connexion n'est demandée que pour commander.
+Cinq comptes : `admin@`, `catalogue@`, `analyste@`, `logistique@` et `client@market.example`. Leur mot de passe est la ligne `DEMO_PASSWORD` du fichier `.env` : `grep DEMO_PASSWORD .env`. Chaque ordinateur a le sien, créé au premier lancement ; en base, il n'y a que son empreinte (bcrypt). On parcourt l'application mobile sans compte : la connexion n'est demandée que pour commander.
 
 **Connexion par SMS** : le client a le numéro fictif 06 39 98 00 01, l'administrateur le 06 39 98 00 02. Sans compte Twilio, le code s'affiche sur http://localhost:8091. Pour de vrais SMS, remplissez les trois lignes `TWILIO_` de `.env`, relancez `./start.sh`, puis mettez votre numéro sur un compte dans **Accès & rôles**.
 
@@ -32,6 +32,12 @@ Cinq comptes : `admin@`, `catalogue@`, `analyste@`, `logistique@` et `client@mar
 | Voir les messages Kafka (http://localhost:8090) | `docker compose --profile tools up -d kafka-ui` |
 | Ouvrir PostgreSQL dans pgAdmin | hôte `localhost`, port `5433`, base et compte `remarket`, mot de passe `POSTGRES_PASSWORD` |
 | Ouvrir MongoDB | port `27018` |
+
+## Sur un autre ordinateur
+
+1. Récupérer le dépôt et lancer `./start.sh` : il crée ses propres mots de passe, ses clés et ses données. Ne pas copier le `.env` d'un autre.
+2. Pour un autre volume de données, changer `SEED_PROFILE` (`small`, `demo` ou `large`) dans `.env.example` **avant** le premier lancement.
+3. Le même APK convient à tous les ordinateurs : mettre le téléphone sur le même Wi-Fi et lui donner l'adresse affichée à la ligne « Téléphone ».
 
 ## Architecture
 
