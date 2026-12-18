@@ -1,6 +1,7 @@
 FROM maven:3.9-eclipse-temurin-25 AS build
 WORKDIR /workspace
 COPY pom.xml .
+RUN mvn -B -q dependency:go-offline
 COPY src ./src
 RUN mvn -B -DskipTests package
 
@@ -14,4 +15,4 @@ WORKDIR /app
 COPY --from=build --chown=app:app /workspace/target/auth-service-1.0.0.jar app.jar
 USER app
 EXPOSE 8005
-ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75.0", "-jar", "/app/app.jar"]
+ENTRYPOINT ["java", "-XX:MaxRAMPercentage=70", "-XX:+UseSerialGC", "-jar", "/app/app.jar"]

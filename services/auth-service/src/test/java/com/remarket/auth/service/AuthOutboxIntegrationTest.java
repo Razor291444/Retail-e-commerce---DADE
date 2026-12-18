@@ -168,6 +168,18 @@ class AuthOutboxIntegrationTest {
     }
 
     @Test
+    void registersACustomerOnceAndLogsInWithTheChosenPassword() {
+        var tokens = authService.register("New.Client@example.test", "motdepasse-test", UUID.randomUUID().toString());
+
+        assertEquals(List.of("customer"), tokens.roles());
+        assertEquals("new.client@example.test", tokens.email());
+        assertTrue(authService.login("new.client@example.test", "motdepasse-test",
+                UUID.randomUUID().toString()).authenticated());
+        assertThrows(ApiException.class, () -> authService.register(
+                "new.client@example.test", "autre-motdepasse", UUID.randomUUID().toString()));
+    }
+
+    @Test
     void verifiesOtpAndBlocksAfterThreeIncorrectAttempts() {
         AtomicReference<String> sentCode = new AtomicReference<>();
         doAnswer(invocation -> {

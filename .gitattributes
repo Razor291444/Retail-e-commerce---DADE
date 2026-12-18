@@ -1,2 +1,4 @@
-mobile/android/gradlew text eol=lf
-mobile/android/gradlew.bat text eol=crlf
+# Ces fichiers sont lus par des conteneurs Linux : jamais de fins de ligne Windows.
+*.sh text eol=lf
+*.sql text eol=lf
+.env.example text eol=lf

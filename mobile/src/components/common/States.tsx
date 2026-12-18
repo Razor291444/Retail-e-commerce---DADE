@@ -18,7 +18,7 @@ export function ErrorState({ error, onRetry, onLogin, messageOverride }: { error
   if (!error) return null;
   const status = "status" in error ? error.status : undefined;
   const message = messageOverride || (status ? mapApiError(status) : "Impossible de traiter votre demande. Vérifiez votre connexion puis réessayez.");
-  return <View style={styles.error} accessibilityRole="alert"><Text style={styles.errorTitle}>{message}</Text>{onLogin && status === 401 ? <TouchableOpacity onPress={onLogin}><Text style={styles.link}>Retour à la connexion</Text></TouchableOpacity> : onRetry ? <TouchableOpacity onPress={onRetry}><Text style={styles.link}>Réessayer</Text></TouchableOpacity> : null}</View>;
+  return <View style={styles.error} accessibilityRole="alert"><Text style={styles.errorTitle}>{message}</Text>{onLogin && status === 401 ? <TouchableOpacity onPress={onLogin}><Text style={styles.link}>Se connecter</Text></TouchableOpacity> : onRetry ? <TouchableOpacity onPress={onRetry}><Text style={styles.link}>Réessayer</Text></TouchableOpacity> : null}</View>;
 }
 export function EmptyState({ title, action, onAction }: { title: string; action: string; onAction: () => void }) {
   return <View style={styles.center}><Text style={styles.emptyIcon}>∅</Text><Text style={styles.emptyTitle}>{title}</Text><TouchableOpacity onPress={onAction}><Text style={styles.link}>{action}</Text></TouchableOpacity></View>;

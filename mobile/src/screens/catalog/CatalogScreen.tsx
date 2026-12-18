@@ -1,8 +1,8 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   FlatList,
-  Image,
+  Platform,
   Pressable,
   SafeAreaView,
   StyleSheet,
@@ -10,6 +10,11 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import type { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import { CATEGORIES, categoryIcon, categoryLabel } from '../../utils/categories';
+import type { CompositeScreenProps } from '@react-navigation/native';
+import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import type { MainTabsParamList, RootStackParamList } from '../../navigation/types';
 import { graphqlRequest } from '../../api/graphqlClient';
 import { apiRequest } from '../../api/httpClient';
 import { sendClickstreamEvent } from '../../api/clickstream';
@@ -21,13 +26,14 @@ interface CatalogProduct {
   name: string;
   brand?: string | null;
   category?: string | null;
-  imageUrl?: string | null;
   priceCents: number;
   status: 'ACTIVE' | 'INACTIVE';
   stockQuantity?: number;
 }
 
 type CatalogItem = CatalogProduct;
+
+const CATEGORY_FILTERS = ['Tout', ...Object.keys(CATEGORIES)];
 
 export const MOBILE_CATALOG_QUERY = `
   query MobileCatalog($filter: ProductFilter, $limit: Int!, $offset: Int!) {
@@ -38,7 +44,6 @@ export const MOBILE_CATALOG_QUERY = `
         name
         brand
         category
-        imageUrl
         priceCents
         status
       }
@@ -50,15 +55,17 @@ export const MOBILE_CATALOG_QUERY = `
 const formatEur = (cents: number) =>
   (cents / 100).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
 
-export const CatalogScreen: React.FC<{ navigation: any }> = ({
+export const CatalogScreen: React.FC<CompositeScreenProps<BottomTabScreenProps<MainTabsParamList, 'Catalog'>, NativeStackScreenProps<RootStackParamList>>> = ({
   navigation,
+  route,
 }) => {
   const cart = useCart();
   const [items, setItems] = useState<CatalogItem[]>([]);
-  const [categoryOptions, setCategoryOptions] = useState<string[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [offset, setOffset] = useState(0);
   const [search, setSearch] = useState('');
+  const scanned = route.params?.barcode;
+  useEffect(() => { if (scanned) { setSearch(scanned); setCategory('Tout'); } }, [scanned]);
   const [pageSize, setPageSize] = useState(20);
   const [category, setCategory] = useState('Tout');
   const [loading, setLoading] = useState(true);
@@ -94,7 +101,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           const ids = products.map((product) => `product_ids=${product.productId}`).join('&');
           const inventory = await apiRequest<{
             items: { product_id: number; available_quantity: number }[];
-          }>(`/api/inventory/availability?${ids}`);
+          }>(`/inventory/availability?${ids}`);
           const available = new Map(
             inventory.items.map((item) => [item.product_id, item.available_quantity]),
           );
@@ -112,17 +119,6 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
       setItems(products);
       setTotalCount(data.products.totalCount);
       setOffset(products.length);
-      if (category === 'Tout') {
-        setCategoryOptions(
-          Array.from(
-            new Set(
-              data.products.items
-                .map((item) => item.category?.trim())
-                .filter((value): value is string => Boolean(value)),
-            ),
-          ).sort((a, b) => a.localeCompare(b, 'fr')),
-        );
-      }
     } catch (err: any) {
       if (activeRequestId !== requestId.current) return;
       setErrorMsg(
@@ -160,7 +156,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           const ids = products.map((product) => `product_ids=${product.productId}`).join('&');
           const inventory = await apiRequest<{
             items: { product_id: number; available_quantity: number }[];
-          }>(`/api/inventory/availability?${ids}`);
+          }>(`/inventory/availability?${ids}`);
           const available = new Map(
             inventory.items.map((item) => [item.product_id, item.available_quantity]),
           );
@@ -191,26 +187,16 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
     loadCatalog();
   }, [loadCatalog]);
 
-  const categories = useMemo(() => ['Tout', ...categoryOptions], [categoryOptions]);
   const visibleItems = items;
 
   return (
     <SafeAreaView style={styles.safe}>
       <View style={styles.topBar}>
-        <View style={styles.headingRow}>
-          <View>
-            <Text style={styles.eyebrow}>MARCHÉ</Text>
-            <Text style={styles.heading}>Le catalogue</Text>
-          </View>
-          {stockError || eventError ? (
-            <Text style={styles.eventError} accessibilityRole="alert">
-              {[stockError, eventError].filter(Boolean).join(' ')}
-            </Text>
-          ) : null}
-        </View>
-        <Text style={styles.intro}>
-          Des produits de qualité, sélectionnés pour vous.
-        </Text>
+        {stockError || eventError ? (
+          <Text style={styles.eventError} accessibilityRole="alert">
+            {[stockError, eventError].filter(Boolean).join(' ')}
+          </Text>
+        ) : null}
         <View style={styles.searchWrap}>
           <Text style={styles.searchIcon} aria-hidden>
             ⌕
@@ -237,7 +223,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
         </View>
         <FlatList
           horizontal
-          data={categories}
+          data={CATEGORY_FILTERS}
           keyExtractor={(item) => item}
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.categoryList}
@@ -256,7 +242,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
                     active && styles.categoryTextActive,
                   ]}
                 >
-                  {item}
+                  {item === 'Tout' ? item : categoryLabel(item)}
                 </Text>
               </Pressable>
             );
@@ -269,6 +255,11 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           <View style={styles.errorCopy}>
             <Text style={styles.errorTitle}>Connexion au catalogue impossible</Text>
             <Text style={styles.errorText}>{errorMsg}</Text>
+            {Platform.OS !== 'web' ? (
+              <Pressable onPress={() => navigation.navigate('Server')} accessibilityRole="button">
+                <Text style={styles.serverLink}>Changer l’adresse du serveur</Text>
+              </Pressable>
+            ) : null}
           </View>
           <Pressable
             onPress={loadCatalog}
@@ -369,24 +360,12 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
                 accessibilityRole="button"
                 accessibilityLabel={`Voir la fiche de ${item.name}`}
               >
-                {item.imageUrl ? (
-                  <Image
-                    source={{ uri: item.imageUrl }}
-                    style={styles.productImage}
-                    resizeMode="cover"
-                    accessibilityLabel={item.name}
-                  />
-                ) : (
-                  <View style={styles.productImageFallback}>
-                    <Text style={styles.fallbackGlyph}>✳</Text>
-                    <Text style={styles.fallbackLabel}>
-                      {item.category || 'Marché'}
-                    </Text>
-                  </View>
-                )}
+                <View style={styles.productImageFallback}>
+                  <Text style={styles.fallbackGlyph}>{categoryIcon(item.category)}</Text>
+                </View>
                 <View style={styles.productInfo}>
                   <Text style={styles.categoryLabel}>
-                    {item.category || 'Sélection du marché'}
+                    {categoryLabel(item.category)}
                   </Text>
                   <Text numberOfLines={2} style={styles.productName}>
                     {item.name}
@@ -429,7 +408,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
                     accessibilityLabel={`Ajouter ${item.name} au panier`}
                   >
                     <Text style={styles.addIcon}>＋</Text>
-                    <Text style={styles.addText}>{item.stockQuantity === 0 ? 'Indisponible' : 'Ajouter'}</Text>
+                    <Text style={styles.addText}>{item.stockQuantity === 0 ? 'En rupture' : 'Ajouter'}</Text>
                   </Pressable>
                 )}
               </View>
@@ -452,6 +431,7 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
           }
         />
       )}
+      {cart.items.length > 0 ? (
       <Pressable
         style={styles.cartButton}
         onPress={() => navigation.navigate('Cart')}
@@ -459,9 +439,10 @@ export const CatalogScreen: React.FC<{ navigation: any }> = ({
         accessibilityLabel={`Aller au panier, ${cart.items.reduce((total, item) => total + item.quantity, 0)} unités`}
       >
         <Text style={styles.cartButtonText}>
-          Aller au panier · {cart.items.reduce((total, item) => total + item.quantity, 0)} unités
+          Voir le panier · {cart.items.reduce((total, item) => total + item.quantity, 0)} article(s)
         </Text>
       </Pressable>
+      ) : null}
     </SafeAreaView>
   );
 };
@@ -475,25 +456,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#E7EAF0',
   },
-  headingRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  eyebrow: {
-    color: '#667085',
-    fontSize: 9,
-    fontWeight: '700',
-    letterSpacing: 1.25,
-  },
-  heading: {
-    color: '#172033',
-    fontSize: 25,
-    fontWeight: '800',
-    letterSpacing: -0.5,
-    marginTop: 3,
-  },
-  intro: { color: '#667085', fontSize: 12, marginTop: 5 },
   liveBadge: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -508,7 +470,6 @@ const styles = StyleSheet.create({
   liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#12B76A' },
   liveText: { color: '#027A48', fontSize: 10, fontWeight: '700' },
   searchWrap: {
-    marginTop: 15,
     height: 46,
     flexDirection: 'row',
     alignItems: 'center',
@@ -575,12 +536,6 @@ const styles = StyleSheet.create({
     elevation: 2,
   },
   productMain: { flexDirection: 'row', gap: 12, minHeight: 104 },
-  productImage: {
-    width: 96,
-    height: 104,
-    borderRadius: 12,
-    backgroundColor: '#F2F4F7',
-  },
   productImageFallback: {
     width: 96,
     height: 104,
@@ -589,13 +544,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#F1F5F9',
   },
-  fallbackGlyph: { color: '#7292C7', fontSize: 27 },
-  fallbackLabel: {
-    color: '#667085',
-    fontSize: 9,
-    fontWeight: '600',
-    marginTop: 4,
-  },
+  fallbackGlyph: { fontSize: 44 },
   productInfo: { flex: 1, justifyContent: 'center' },
   categoryLabel: {
     color: '#2563EB',
@@ -664,6 +613,7 @@ const styles = StyleSheet.create({
   },
   errorCopy: { flex: 1 },
   errorTitle: { color: '#B42318', fontSize: 12, fontWeight: '700' },
+  serverLink: { color: '#2563EB', fontSize: 12, fontWeight: '700', marginTop: 8 },
   errorText: { color: '#912018', fontSize: 11, lineHeight: 16, marginTop: 3 },
   retryButton: {
     borderRadius: 9,

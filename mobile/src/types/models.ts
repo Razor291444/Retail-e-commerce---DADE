@@ -1,6 +1,6 @@
 export type RbacRole = "admin" | "catalog_manager" | "analyst" | "logistics" | "service_account" | "customer";
 export type NutriScore = "A" | "B" | "C" | "D" | "E";
-export type SagaStatus = "PENDING" | "PAID" | "PREPARING" | "DELIVERED" | "PAYMENT_FAILED";
+export type SagaStatus = "PENDING" | "AWAITING_PAYMENT" | "PAID" | "PREPARING" | "DELIVERED" | "PAYMENT_FAILED" | "CANCELLED";
 
 export type TerroirTier = { quantityCases: number; unitPriceCents: number };
 export interface Product {

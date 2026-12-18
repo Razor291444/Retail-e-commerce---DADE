@@ -54,7 +54,7 @@ class AuthControllerTest {
                                 "opaque-refresh-token",
                                 "Bearer",
                                 List.of("customer"),
-                                900),
+                                900, "member@example.test"),
                         true));
 
         mockMvc.perform(post("/v1/auth/login")
@@ -66,6 +66,22 @@ class AuthControllerTest {
                 .andExpect(jsonPath("$.expires_in").value(900));
 
         verify(authService).login(eq("member@example.test"), eq("correct-password"), anyString());
+    }
+
+    @Test
+    void registersWithoutLoginAndRefusesAShortPassword() throws Exception {
+        when(authService.register(eq("new@example.test"), eq("motdepasse"), anyString()))
+                .thenReturn(new TokenResponse("access", "refresh", "Bearer", List.of("customer"), 900, "new@example.test"));
+
+        mockMvc.perform(post("/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.test\",\"password\":\"motdepasse\",\"role\":\"admin\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.roles[0]").value("customer"));
+        mockMvc.perform(post("/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.test\",\"password\":\"court\"}"))
+                .andExpect(status().is4xxClientError());
     }
 
     @Test
@@ -88,7 +104,7 @@ class AuthControllerTest {
                 .andExpect(status().isOk())
                 .andExpect(header().string("Access-Control-Allow-Origin", EXPO_WEB_ORIGIN))
                 .andExpect(header().string("Access-Control-Allow-Methods", containsString("POST")))
-                .andExpect(header().string("Access-Control-Allow-Headers", containsString("X-Request-ID")));
+                .andExpect(header().string("Access-Control-Allow-Headers", containsString("x-request-id")));
     }
 
     @Test

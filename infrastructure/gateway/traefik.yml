@@ -1,0 +1,19 @@
+# Passerelle : seul point d'entrée du site, de l'application mobile et des API.
+entryPoints:
+  web:
+    address: ":80"
+providers:
+  file:
+    filename: /etc/traefik/routes.yml     # pas d'accès au socket Docker : moins de droits donnés à la passerelle
+api:
+  insecure: true                          # tableau de bord Traefik, ouvert seulement sur 127.0.0.1:8088
+accessLog:
+  format: json
+metrics:
+  prometheus:
+    addServicesLabels: true
+tracing:
+  otlp:
+    grpc:
+      endpoint: otel-collector:4317
+      insecure: true

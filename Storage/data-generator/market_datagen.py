@@ -1,47 +1,21 @@
 #!/usr/bin/env python3
-"""market_datagen.py : générateur modulaire de données pour Market.
+"""Données de démonstration de Market : catalogue (MongoDB), commandes, paiements et stock (PostgreSQL).
 
-Génère, sans fichier Open Food Facts :
-  - la collection MongoDB `catalog` (produits alimentaires synthétiques, TOUS avec
-    la MÊME image_url : --image-url) ;
-  - les tables PostgreSQL : entrepôts, stock, clients, commandes, lignes,
-    paiements, réservations, et (option) utilisateurs de démo.
+Même --seed + mêmes volumes = mêmes données chez tout le monde.
 
-Architecture (chaque bloc est remplaçable) :
-  générateurs  generate_catalog / build_stock / build_customers / iter_order_chunks
-  cibles       MongoSink, PostgresSink, FilesSink (JSONL + CSV), DryRunSink
-  pipeline     run() : relie les générateurs aux cibles
-  contrôle     verify() : cohérence des données dans PostgreSQL
+    python market_datagen.py --if-empty      # au démarrage de Docker : ne fait rien si des données existent
+    python market_datagen.py --reset         # vide tout puis régénère
+    python market_datagen.py --dry-run       # compte sans écrire
 
-Reproductibilité : même --seed + mêmes volumes = mêmes données. Chaque étape a sa
-propre graine dérivée, donc changer --orders ne change pas le catalogue.
-Les codes-barres générés sont des EAN-13 valides du préfixe 200-299 (usage interne
-GS1) : ils ne peuvent pas entrer en collision avec de vrais produits.
-
-Profils de volume (--profile) : small, demo (défaut), large. Tout paramètre
-explicite (--products, --orders...) l'emporte. Un fichier JSON (--config) peut
-fournir les mêmes paramètres ; la ligne de commande l'emporte sur le fichier.
-
-Exemples :
-    python market_datagen.py --dry-run
-    python market_datagen.py --targets files --export-dir out --profile small
-    python market_datagen.py --targets mongo,postgres --reset --with-auth-users
-    python market_datagen.py --targets postgres --catalog-source mongo --reset   # catalogue Open Food Facts déjà chargé
-
-Prérequis : mongo_init.js et market_postgres_schema.sql déjà exécutés.
-Dépendances : pymongo (cible mongo ou source mongo), psycopg[binary] (cible postgres),
-              argon2-cffi (seulement avec --with-auth-users).
-Variables d'environnement : DATABASE_URL, POSTGRES_*, MONGO_URI, MONGO_DB,
-CATALOG_MONGO_*, MARKET_IMAGE_URL, SEED_DEMO_PASSWORD. Les variables sont
-chargées depuis le fichier `.env` situé à la racine du dépôt, sans écraser les
-variables déjà définies dans l'environnement.
+Les codes-barres sont des EAN-13 valides du préfixe 200-299 (usage interne GS1) : pas de collision
+avec de vrais produits. Les événements Kafka des deux derniers jours sont placés dans les outbox :
+le temps réel a donc un historique dès le premier démarrage.
 """
 
 from __future__ import annotations
 
 import argparse
 import bisect
-import csv
 import itertools
 import json
 import math
@@ -50,8 +24,9 @@ import random
 import re
 import sys
 import unicodedata
+import uuid
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -122,13 +97,16 @@ AMOUNT_LIMIT_CENTS = 20_000  # le service Paiement refuse au-dessus de 200 €
 # Ordre = ordre de chargement compatible avec les clés étrangères.
 TABLE_COLUMNS = {
     "inventory.warehouse": ["id", "name", "city", "capacity_units"],
-    "orders.customers": ["id", "name", "email", "auth_user_id", "created_at"],
-    "orders.orders": ["id", "customer_id", "status", "total_cents", "currency", "created_at", "updated_at"],
+    "orders.customers": ["id", "name", "email", "created_at"],
+    "orders.orders": ["id", "customer_id", "status", "total_cents", "currency", "payment_reference", "failure_reason", "created_at", "updated_at"],
     "orders.order_items": ["id", "order_id", "order_created_at", "product_id", "product_name", "quantity", "unit_price_cents"],
     "payments.payments": ["id", "order_id", "amount_cents", "currency", "status", "failure_reason", "idempotency_key", "created_at", "updated_at"],
     "inventory.stock": ["product_id", "warehouse_id", "quantity", "reserved_quantity", "reorder_threshold"],
     "inventory.reservations": ["id", "order_id", "product_id", "warehouse_id", "quantity", "status", "created_at", "updated_at", "expires_at"],
+    "orders.kafka_outbox": ["topic", "message_key", "event_type", "payload", "occurred_at"],
+    "inventory.kafka_outbox": ["topic", "message_key", "event_type", "payload", "occurred_at"],
 }
+EVENT_HISTORY = timedelta(days=2)
 
 # ===========================================================================
 # 1. GÉNÉRATEUR DE CATALOGUE (MongoDB)
@@ -264,6 +242,7 @@ def generate_catalog(args: argparse.Namespace, now: datetime) -> list[dict[str, 
     """Documents conformes au validator de mongo_init.js ; image_url identique partout."""
     rng = random.Random(f"{args.seed}:catalog")
     used: set[str] = set()
+    sold: set[tuple[str, str]] = set()      # même nom et même marque = doublon à l'écran
     docs = []
     for i in range(args.products):
         group, sub, bases, variants, macros, nova, ingredients, allergens = rng.choice(TAXONOMY)
@@ -283,12 +262,20 @@ def generate_catalog(args: argparse.Namespace, now: datetime) -> list[dict[str, 
             "categories": [f"en:{group}", f"en:{sub}"],
             "nutriments": nutriments,
         }
+        name = " ".join(p for p in (base, qualifier, variant) if p)[:200]
+        brand = rng.choice(BRANDS)
+        free = [b for b in BRANDS if (name, b) not in sold]
+        if not free:
+            name, free = f"{name} n° {i + 1}", list(BRANDS)
+        if brand not in free:
+            brand = rng.choice(free)
+        sold.add((name, brand))
         docs.append({
             "product_id": args.start_product_id + i,
             "barcode": _ean13(rng, used),
             "seller_id": None,
-            "name": " ".join(p for p in (base, qualifier, variant) if p)[:200],
-            "brand": rng.choice(BRANDS),
+            "name": name,
+            "brand": brand,
             "category": group,
             "subcategory": sub,
             "price_cents": int(rng.triangular(low, high, low + (high - low) * 0.25)) // 10 * 10 + 9,
@@ -300,17 +287,6 @@ def generate_catalog(args: argparse.Namespace, now: datetime) -> list[dict[str, 
             "updated_at": now,
         })
     return docs
-
-
-def load_catalog_from_mongo(args: argparse.Namespace) -> list[dict[str, Any]]:
-    """Source alternative : réutilise un catalogue déjà présent (ex. issu d'Open Food Facts)."""
-    from pymongo import MongoClient
-
-    collection = MongoClient(args.mongo_uri, serverSelectionTimeoutMS=5000)[args.mongo_db]["catalog"]
-    cursor = collection.find({}, {"_id": 0, "product_id": 1, "name": 1, "price_cents": 1, "status": 1}).sort("product_id", 1)
-    if args.products:
-        cursor = cursor.limit(args.products)
-    return list(cursor)
 
 
 # ===========================================================================
@@ -339,13 +315,6 @@ LAST_NAMES = [
     "Morel", "Girard", "André", "Lefèvre", "Mercier", "Dupont", "Lambert", "Bonnet", "François", "Martinez",
     "Legrand", "Garnier", "Faure", "Rousseau", "Blanc", "Guérin", "Muller", "Henry", "Roussel", "Nicolas",
 ]
-DEMO_USERS = [
-    ("admin@market.example", "admin"), ("catalog@market.example", "catalog_manager"),
-    ("analyst@market.example", "analyst"), ("logistics@market.example", "logistics"),
-    ("svc-orders@market.example", "service_account"),
-]
-DEMO_CUSTOMER_EMAILS = [f"client{i}@market.example" for i in (1, 2, 3)]
-
 
 def _ascii(text: str) -> str:
     text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
@@ -364,8 +333,8 @@ def build_stock(products: list[dict[str, Any]], rng: random.Random):
             chosen.add(rng.choices(range(1, n_wh + 1), WAREHOUSE_SHARE)[0])
         for wh in sorted(chosen):
             threshold = 20 if rng.random() < 0.2 else 10
-            quantity = max(1, int(rng.lognormvariate(4.0, 0.9)))
-            if rng.random() < 0.04:  # bientôt en rupture (ou déjà en rupture)
+            quantity = max(threshold + 5, int(rng.lognormvariate(4.0, 0.9)))
+            if rng.random() < 0.006:  # bientôt en rupture (ou déjà en rupture)
                 quantity = rng.randint(0, threshold)
             stock.append([product["product_id"], wh, quantity, 0, threshold])
             stored[wh - 1] += quantity
@@ -378,7 +347,7 @@ def build_customers(n: int, rng: random.Random, now: datetime) -> list[tuple]:
     for i in range(1, n + 1):
         first, last = rng.choice(FIRST_NAMES), rng.choice(LAST_NAMES)
         created = now - timedelta(days=rng.randint(91, 700), seconds=rng.randint(0, 86_399))
-        rows.append((i, f"{first} {last}", f"{_ascii(first)}.{_ascii(last)}.{i}@example.com", None, created))
+        rows.append((i, f"{first} {last}", f"{_ascii(first)}.{_ascii(last)}.{i}@example.com", created))
     return rows
 
 
@@ -416,34 +385,36 @@ def decide(age: timedelta, total_cents: int, rng: random.Random) -> tuple[str, s
     if age < timedelta(minutes=10) and rng.random() < 0.6:
         return "PENDING", None, None
     if total_cents > AMOUNT_LIMIT_CENTS:
-        return "PAYMENT_FAILED", "FAILED", "amount_limit_exceeded"
+        return "PAYMENT_FAILED", "failed", "AMOUNT_LIMIT_EXCEEDED_200_EUR"
     if rng.random() < 0.04:
-        return "PAYMENT_FAILED", "FAILED", "card_declined"
+        return "PAYMENT_FAILED", "failed", "SIMULATION_REFUSED"
+    if rng.random() < 0.02:          # stock insuffisant : la Saga s'arrête avant le paiement
+        return "CANCELLED", None, "INSUFFICIENT_STOCK"
     days = age.total_seconds() / 86_400
     if days > 4:
-        return ("CANCELLED", "REFUNDED", None) if rng.random() < 0.03 else ("DELIVERED", "SUCCEEDED", None)
+        return "DELIVERED", "paid", None
     if days > 1:
-        return ("DELIVERED" if rng.random() < 0.55 else "PREPARING"), "SUCCEEDED", None
-    return ("PAID" if rng.random() < 0.4 else "PREPARING"), "SUCCEEDED", None
+        return ("DELIVERED" if rng.random() < 0.55 else "PREPARING"), "paid", None
+    return ("PAID" if rng.random() < 0.4 else "PREPARING"), "paid", None
 
 
 _UPDATE_DELTA_SECONDS = {
     "PENDING": (0, 0), "PAYMENT_FAILED": (5, 40), "PAID": (5, 60),
-    "PREPARING": (600, 10_800), "DELIVERED": (86_400, 259_200), "CANCELLED": (3_600, 172_800),
+    "PREPARING": (600, 10_800), "DELIVERED": (86_400, 259_200), "CANCELLED": (1, 5),
 }
 
 
-def iter_order_chunks(n_orders, n_customers, products, stock, timestamps, now, rng, chunk_size) -> Iterator[tuple[list, list, list, list]]:
-    """Produit (commandes, lignes, paiements, réservations) par paquets ; met à jour reserved_quantity dans `stock`."""
+def iter_order_chunks(n_orders, n_customers, products, stock, timestamps, now, rng, chunk_size) -> Iterator[tuple[list, list, list, list, list]]:
+    """Produit (commandes, lignes, paiements, réservations, événements) par paquets ; met à jour reserved_quantity dans `stock`."""
     n_products = len(products)
     popularity = list(itertools.accumulate(1.0 / (i + 1) ** 0.8 for i in range(n_products)))
     by_product: dict[int, list[list[int]]] = {}
     for row in stock:
         by_product.setdefault(row[0], []).append(row)
 
-    item_id = payment_id = reservation_id = 0
+    item_id = reservation_id = 0
     for start in range(0, n_orders, chunk_size):
-        orders, items, payments, reservations = [], [], [], []
+        orders, items, payments, reservations, events = [], [], [], [], []
         for index in range(start, min(start + chunk_size, n_orders)):
             order_id, ts = index + 1, timestamps[index]
             customer_id = min(n_customers, 1 + int(n_customers * rng.random() ** 1.8))
@@ -465,16 +436,31 @@ def iter_order_chunks(n_orders, n_customers, products, stock, timestamps, now, r
             status, pay_status, reason = decide(now - ts, total, rng)
             low, high = _UPDATE_DELTA_SECONDS[status]
             updated = min(ts + timedelta(seconds=rng.randint(low, high)), now)
-            orders.append((order_id, customer_id, status, total, "EUR", ts, updated))
+            reference = uuid.UUID(int=rng.getrandbits(128), version=4)
+            orders.append((order_id, customer_id, status, total, "EUR", reference, reason, ts, updated))
 
             for product, quantity, price in lines:
                 item_id += 1
                 items.append((item_id, order_id, ts, product["product_id"], str(product["name"])[:200], quantity, price))
 
             if pay_status is not None:
-                payment_id += 1
                 paid_at = min(ts + timedelta(seconds=rng.randint(1, 5)), now)
-                payments.append((payment_id, order_id, total, "EUR", pay_status, reason, f"seed-pay-{order_id}", paid_at, updated))
+                payments.append((uuid.UUID(int=rng.getrandbits(128), version=4), reference, total, "EUR", pay_status, reason, f"seed-pay-{order_id}", paid_at, updated))
+
+            if now - ts < EVENT_HISTORY:
+                bought = [{"product_id": p["product_id"], "quantity": q, "unit_price_cents": c} for p, q, c in lines]
+                base = {"order_id": order_id, "total_cents": total, "currency": "EUR"}
+
+                def event(name: str, payload: dict, at: datetime) -> tuple:
+                    return "orders-events", str(order_id), name, json.dumps(payload), at
+
+                events.append(event("order_created", {**base, "payment_reference": str(reference), "items": bought}, ts))
+                if pay_status == "paid":
+                    events.append(event("order_confirmed", {**base, "items": bought}, paid_at))
+                elif pay_status == "failed":
+                    events.append(event("order_failed", {"order_id": order_id, "reason": reason}, paid_at))
+                elif status == "CANCELLED":
+                    events.append(event("order_cancelled", {"order_id": order_id, "reason": reason}, updated))
 
             # Saga : réservations en cours (PENDING) et compensations récentes (RELEASED)
             if status == "PENDING" or (status == "PAYMENT_FAILED" and now - ts < timedelta(days=1)):
@@ -493,7 +479,7 @@ def iter_order_chunks(n_orders, n_customers, products, stock, timestamps, now, r
                         reserved, res_status = quantity, "RELEASED"
                     reservation_id += 1
                     reservations.append((reservation_id, order_id, product["product_id"], best[1], reserved, res_status, ts, ts, ts + timedelta(minutes=15)))
-        yield orders, items, payments, reservations
+        yield orders, items, payments, reservations, events
 
 
 # ===========================================================================
@@ -559,17 +545,16 @@ class MongoSink(Sink):
 
 
 RESET_SQL = """
-TRUNCATE orders.order_items, orders.orders, orders.customers, orders.idempotency_keys, orders.outbox,
+TRUNCATE orders.order_items, orders.orders, orders.customers, orders.idempotency_keys, orders.saga_steps, orders.kafka_outbox,
          payments.payments, payments.outbox,
-         inventory.reservations, inventory.stock, inventory.warehouse, inventory.outbox
+         inventory.reservations, inventory.stock, inventory.warehouse, inventory.kafka_outbox, inventory.inbox
 RESTART IDENTITY CASCADE
 """
-RESET_AUTH_SQL = "TRUNCATE auth.refresh_tokens, auth.user_roles, auth.users RESTART IDENTITY CASCADE"
 RESYNC_SQL = [
     "SELECT setval('orders.orders_id_seq', COALESCE((SELECT MAX(id) FROM orders.orders), 0) + 1, false)",
 ] + [
     f"SELECT setval(pg_get_serial_sequence('{t}', 'id'), COALESCE((SELECT MAX(id) FROM {t}), 0) + 1, false)"
-    for t in ("orders.customers", "orders.order_items", "payments.payments", "inventory.warehouse", "inventory.reservations")
+    for t in ("orders.customers", "orders.order_items", "inventory.warehouse", "inventory.reservations")
 ]
 
 
@@ -577,8 +562,8 @@ class PostgresSink(Sink):
     name = "postgres"
     handles_tables = True
 
-    def __init__(self, url: str, reset: bool, with_auth_users: bool) -> None:
-        self.url, self.reset, self.with_auth_users = url, reset, with_auth_users
+    def __init__(self, url: str, reset: bool) -> None:
+        self.url, self.reset = url, reset
 
     def open(self) -> None:
         import psycopg
@@ -593,8 +578,6 @@ class PostgresSink(Sink):
             raise SystemExit("Des données existent déjà dans PostgreSQL : relancez avec --reset.")
         if self.reset:
             self.cur.execute(RESET_SQL)
-            if self.with_auth_users:
-                self.cur.execute(RESET_AUTH_SQL)
 
     def write_table(self, table, rows) -> None:
         cols = ", ".join(TABLE_COLUMNS[table])
@@ -602,39 +585,9 @@ class PostgresSink(Sink):
             for row in rows:
                 copy.write_row(row)
 
-    def seed_auth(self, password: str) -> None:
-        try:
-            from argon2 import PasswordHasher
-        except ImportError:
-            raise SystemExit("--with-auth-users nécessite argon2-cffi (pip install argon2-cffi)")
-        hasher = PasswordHasher()
-
-        def upsert(email: str, role: str) -> int:
-            self.cur.execute(
-                "INSERT INTO auth.users (email, password_hash) VALUES (%s, %s) "
-                "ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash RETURNING id",
-                (email, hasher.hash(password)),
-            )
-            user_id = self.cur.fetchone()[0]
-            self.cur.execute(
-                "INSERT INTO auth.user_roles (user_id, role_id) SELECT %s, id FROM auth.roles WHERE name = %s ON CONFLICT DO NOTHING",
-                (user_id, role),
-            )
-            return user_id
-
-        for email, role in DEMO_USERS:
-            upsert(email, role)
-        for customer_id, email in enumerate(DEMO_CUSTOMER_EMAILS, start=1):
-            self.cur.execute(
-                "UPDATE orders.customers SET email = %s, auth_user_id = %s WHERE id = %s",
-                (email, upsert(email, "customer"), customer_id),
-            )
-
     def finish(self) -> None:
         for sql in RESYNC_SQL:
             self.cur.execute(sql)
-        if self.with_auth_users:
-            self.cur.execute("SELECT setval(pg_get_serial_sequence('auth.users', 'id'), COALESCE((SELECT MAX(id) FROM auth.users), 0) + 1, false)")
         self.cur.execute("ANALYZE")  # indispensable avant vos démonstrations EXPLAIN
 
     def close(self, ok: bool) -> None:
@@ -642,62 +595,6 @@ class PostgresSink(Sink):
             return
         self.conn.commit() if ok else self.conn.rollback()
         self.conn.close()
-
-
-class FilesSink(Sink):
-    """Écrit catalog.jsonl (mongoimport), un CSV par table et load_postgres.sql (\\copy)."""
-
-    name = "files"
-    handles_catalog = handles_tables = True
-
-    def __init__(self, out_dir: str) -> None:
-        self.dir = Path(out_dir)
-        self.handles: dict[str, tuple[Any, Any]] = {}
-        self.catalog_written = False
-
-    def open(self) -> None:
-        self.dir.mkdir(parents=True, exist_ok=True)
-
-    @staticmethod
-    def _ejson(value: Any) -> Any:
-        if isinstance(value, datetime):
-            return {"$date": value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")}
-        raise TypeError(f"Type non sérialisable : {type(value)}")
-
-    def write_catalog(self, docs) -> None:
-        with open(self.dir / "catalog.jsonl", "w", encoding="utf-8") as file:
-            for doc in docs:
-                file.write(json.dumps(doc, default=self._ejson, ensure_ascii=False) + "\n")
-        self.catalog_written = True
-
-    def write_table(self, table, rows) -> None:
-        if table not in self.handles:
-            file = open(self.dir / f"{table}.csv", "w", newline="", encoding="utf-8")
-            writer = csv.writer(file, lineterminator="\n")
-            writer.writerow(TABLE_COLUMNS[table])
-            self.handles[table] = (file, writer)
-        writer = self.handles[table][1]
-        for row in rows:
-            writer.writerow(["" if v is None else (v.isoformat() if isinstance(v, datetime) else v) for v in row])
-
-    def finish(self) -> None:
-        for file, _ in self.handles.values():
-            file.close()
-        self.handles.clear()
-        lines = ["-- Chargement des CSV (psql, depuis ce dossier). Base vide ou après TRUNCATE.", "BEGIN;"]
-        for table, cols in TABLE_COLUMNS.items():
-            if (self.dir / f"{table}.csv").exists():
-                lines.append(f"\\copy {table} ({', '.join(cols)}) FROM '{table}.csv' CSV HEADER")
-        lines += [f"{sql};" for sql in RESYNC_SQL] + ["ANALYZE;", "COMMIT;"]
-        (self.dir / "load_postgres.sql").write_text("\n".join(lines) + "\n", encoding="utf-8")
-        print(f"Fichiers écrits dans {self.dir}/ :")
-        if self.catalog_written:
-            print(f"  mongoimport --db market --collection catalog --file {self.dir}/catalog.jsonl")
-        print(f"  cd {self.dir} && psql \"$DATABASE_URL\" -f load_postgres.sql")
-
-    def close(self, ok: bool) -> None:
-        for file, _ in self.handles.values():
-            file.close()
 
 
 # ===========================================================================
@@ -711,12 +608,12 @@ CHECKS = {
     "orders_without_items": """
         SELECT count(*) FROM orders.orders o WHERE NOT EXISTS (SELECT 1 FROM orders.order_items i WHERE i.order_id = o.id)""",
     "payments_amount_differs_from_order": """
-        SELECT count(*) FROM payments.payments p JOIN orders.orders o ON o.id = p.order_id WHERE p.amount_cents <> o.total_cents""",
+        SELECT count(*) FROM payments.payments p JOIN orders.orders o ON o.payment_reference = p.order_id WHERE p.amount_cents <> o.total_cents""",
     "payments_without_order": """
-        SELECT count(*) FROM payments.payments p WHERE NOT EXISTS (SELECT 1 FROM orders.orders o WHERE o.id = p.order_id)""",
+        SELECT count(*) FROM payments.payments p WHERE NOT EXISTS (SELECT 1 FROM orders.orders o WHERE o.payment_reference = p.order_id)""",
     "payment_status_incoherent_with_order": """
-        SELECT count(*) FROM payments.payments p JOIN orders.orders o ON o.id = p.order_id
-        WHERE (p.status = 'FAILED') <> (o.status = 'PAYMENT_FAILED')""",
+        SELECT count(*) FROM payments.payments p JOIN orders.orders o ON o.payment_reference = p.order_id
+        WHERE (p.status = 'failed') <> (o.status = 'PAYMENT_FAILED') OR o.status IN ('CANCELLED', 'PENDING')""",
     "reservations_without_order": """
         SELECT count(*) FROM inventory.reservations r WHERE NOT EXISTS (SELECT 1 FROM orders.orders o WHERE o.id = r.order_id)""",
     "reserved_quantity_differs_from_active_reservations": """
@@ -765,26 +662,30 @@ def build_sinks(args: argparse.Namespace) -> list[Sink]:
         if target == "mongo":
             sinks.append(MongoSink(args.mongo_uri, args.mongo_db, args.reset))
         elif target == "postgres":
-            sinks.append(PostgresSink(args.database_url, args.reset, args.with_auth_users))
-        elif target == "files":
-            sinks.append(FilesSink(args.export_dir))
+            sinks.append(PostgresSink(args.database_url, args.reset))
     return sinks
 
 
+def already_seeded(url: str) -> bool:
+    import psycopg
+
+    with psycopg.connect(url) as conn:
+        return conn.execute("SELECT EXISTS (SELECT 1 FROM orders.orders)").fetchone()[0]
+
+
 def run(args: argparse.Namespace) -> int:
+    if args.if_empty and already_seeded(args.database_url):
+        print("Des données existent déjà : rien à faire.")
+        return 0
+    if args.if_empty:
+        args.reset = True            # efface un chargement interrompu (MongoDB rempli mais pas PostgreSQL)
     now = datetime.now(timezone.utc)
-    if args.catalog_source == "synthetic":
-        catalog = generate_catalog(args, now)
-        write_catalog_docs = catalog
-    else:
-        catalog = load_catalog_from_mongo(args)
-        write_catalog_docs = []
+    catalog = generate_catalog(args, now)
     sellable = [p for p in catalog if p.get("status", "active") == "active"]
     if not sellable:
         raise SystemExit("Aucun produit actif : augmentez --products ou baissez --inactive-rate.")
     known_ids = {p["product_id"] for p in sellable}
-    print(f"Catalogue : {len(catalog):,} produits ({len(sellable):,} actifs), source={args.catalog_source}"
-          + (f", image unique = {args.image_url}" if write_catalog_docs else ""))
+    print(f"Catalogue : {len(catalog):,} produits ({len(sellable):,} actifs).")
 
     sinks = build_sinks(args)
     table_sinks = [s for s in sinks if s.handles_tables]
@@ -798,10 +699,6 @@ def run(args: argparse.Namespace) -> int:
     for sink in sinks:
         sink.open()
     try:
-        for sink in catalog_sinks:
-            if write_catalog_docs:
-                sink.write_catalog(write_catalog_docs)
-
         if table_sinks:
             warehouses, stock = build_stock(sellable, random.Random(f"{args.seed}:stock"))
             emit("inventory.warehouse", warehouses)
@@ -812,25 +709,31 @@ def run(args: argparse.Namespace) -> int:
             rng.shuffle(pool)  # le rang dans cette liste détermine la popularité du produit
             timestamps = build_timestamps(args.orders, args.days, now, rng)
             reservations_all: list[tuple] = []
-            for orders, items, payments, reservations in iter_order_chunks(
+            sold: set[int] = set()
+            for orders, items, payments, reservations, events in iter_order_chunks(
                 args.orders, args.customers, pool, stock, timestamps, now, rng, args.chunk_size
             ):
                 emit("orders.orders", orders)
                 emit("orders.order_items", items)
                 emit("payments.payments", payments)
+                emit("orders.kafka_outbox", events)
+                sold.update(item[3] for item in items)
                 reservations_all.extend(reservations)
             emit("inventory.stock", stock)  # après les commandes : reserved_quantity définitif
             emit("inventory.reservations", reservations_all)
 
-            if args.with_auth_users:
-                password = os.getenv("SEED_DEMO_PASSWORD")
-                if not password:
-                    raise SystemExit("--with-auth-users exige la variable d'environnement SEED_DEMO_PASSWORD")
-                for sink in table_sinks:
-                    if isinstance(sink, PostgresSink):
-                        sink.seed_auth(password)
+            emit("inventory.kafka_outbox", [
+                ("inventory-events", str(wh), "stock_updated", json.dumps({
+                    "product_id": product_id, "warehouse_id": wh, "quantity": quantity, "reserved_quantity": reserved,
+                    "available_quantity": quantity - reserved, "reorder_threshold": threshold}), now)
+                for product_id, wh, quantity, reserved, threshold in stock if quantity - reserved <= threshold])
+            for product in catalog:      # produit déjà vendu : il peut être archivé, jamais supprimé
+                if product["product_id"] in sold:
+                    product["ordered"] = True
             print(f"Tables : {len(warehouses)} entrepôts, {len(stock):,} lignes de stock, {args.customers:,} clients, "
                   f"{args.orders:,} commandes, {len(reservations_all)} réservations.")
+        for sink in catalog_sinks:
+            sink.write_catalog(catalog)
         for sink in sinks:
             sink.finish()
         ok = True
@@ -847,14 +750,16 @@ def run(args: argparse.Namespace) -> int:
 # 6. LIGNE DE COMMANDE
 # ===========================================================================
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
-    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    root = next((p for p in Path(__file__).resolve().parents if (p / "docker-compose.yml").is_file()), None)
+    if root:
+        load_dotenv(root / ".env")
     pre = argparse.ArgumentParser(add_help=False)
     pre.add_argument("--config", help="Fichier JSON de paramètres (la ligne de commande l'emporte)")
     known, _ = pre.parse_known_args(argv)
 
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, parents=[pre])
     p.add_argument("--profile", choices=sorted(PROFILES), default="demo")
-    p.add_argument("--products", type=int, help="Produits à générer (ou à lire si --catalog-source mongo)")
+    p.add_argument("--products", type=int, help="Produits à générer")
     p.add_argument("--customers", type=int)
     p.add_argument("--orders", type=int)
     p.add_argument("--days", type=int, help="Fenêtre de dates des commandes (1 à 180)")
@@ -863,11 +768,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                    help="URL unique de l'image de TOUS les produits")
     p.add_argument("--start-product-id", type=int, default=1)
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--catalog-source", choices=["synthetic", "mongo"], default="synthetic")
-    p.add_argument("--targets", default="mongo,postgres", help="Liste parmi : mongo, postgres, files")
-    p.add_argument("--export-dir", default="out")
+    p.add_argument("--targets", default="mongo,postgres", help="Liste parmi : mongo, postgres")
+    p.add_argument("--if-empty", action="store_true", help="Ne fait rien si des commandes existent déjà")
     p.add_argument("--reset", action="store_true", help="Vide les données existantes de la cible avant écriture")
-    p.add_argument("--with-auth-users", action="store_true", help="Utilisateurs de démo (SEED_DEMO_PASSWORD)")
     p.add_argument("--no-verify", dest="verify", action="store_false", help="Saute le contrôle d'intégrité")
     p.add_argument("--dry-run", action="store_true", help="Génère sans rien écrire")
     p.add_argument("--chunk-size", type=int, default=10_000)
@@ -887,12 +790,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if getattr(args, key) is None:
             setattr(args, key, value)
     args.targets = [t.strip() for t in str(args.targets).split(",") if t.strip()]
-    if not set(args.targets) <= {"mongo", "postgres", "files"} or (not args.targets and not args.dry_run):
-        p.error("--targets doit contenir mongo, postgres et/ou files")
+    if not set(args.targets) <= {"mongo", "postgres"} or (not args.targets and not args.dry_run):
+        p.error("--targets doit contenir mongo et/ou postgres")
     if "postgres" in args.targets and not args.dry_run and not args.database_url:
         p.error("DATABASE_URL (ou --database-url) est obligatoire pour la cible postgres : aucun mot de passe par défaut")
-    if args.catalog_source == "mongo" and "mongo" in args.targets and not args.dry_run:
-        p.error("--catalog-source mongo lit le catalogue : retirez 'mongo' de --targets")
     if args.products < 1 or args.customers < 3 or args.orders < 0 or not 1 <= args.days <= 180 or args.chunk_size < 1 \
             or not 0 <= args.inactive_rate < 1:
         p.error("Valeurs invalides : --products >= 1, --customers >= 3, --orders >= 0, 1 <= --days <= 180")

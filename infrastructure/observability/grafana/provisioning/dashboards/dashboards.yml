@@ -1,9 +1,9 @@
 apiVersion: 1
 
 providers:
-  - name: ReMarket
+  - name: Zando
     orgId: 1
-    folder: ReMarket
+    folder: Zando
     type: file
     disableDeletion: false
     editable: true

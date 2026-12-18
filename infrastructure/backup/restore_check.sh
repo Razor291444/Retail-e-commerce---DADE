@@ -1,20 +1,27 @@
-#!/usr/bin/env sh
-# Restaure une sauvegarde dans des bases de TEST et compare avec les bases en service.
-set -eu
+#!/usr/bin/env bash
+# Restaure une sauvegarde dans des bases de TEST (restore_check), puis compare avec les bases en service.
+set -euo pipefail
 cd "$(dirname "$0")/../.."
-DIR="${1:?usage: restore_check.sh backups/AAAAMMJJ-HHMMSS}"
+DIR="${1:?usage : restore_check.sh backups/AAAAMMJJ-HHMMSS}"
+started=$SECONDS
+pg() { docker compose exec -T postgres sh -c "$1"; }
+mongo() { docker compose exec -T mongodb sh -c "$1"; }
+AUTH='-u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin'
+cleanup() {
+  pg 'dropdb -U "$POSTGRES_USER" --if-exists restore_check' || true
+  mongo "mongosh $AUTH --quiet --eval 'db.getSiblingDB(\"restore_check\").dropDatabase()' >/dev/null" || true
+}
+trap cleanup EXIT
+cleanup
 
-echo "== PostgreSQL"
-docker compose exec -T postgres sh -c 'dropdb -U remarket --if-exists restore_check && createdb -U remarket restore_check'
-docker compose exec -T postgres pg_restore -U remarket -d restore_check --no-owner < "$DIR/postgres.dump" || true
-for db in remarket restore_check; do
-  printf "%s : clients=" "$db"
-  docker compose exec -T postgres psql -U remarket -d "$db" -tAc "SELECT count(*) FROM orders.customers"
+pg 'createdb -U "$POSTGRES_USER" restore_check'
+pg 'pg_restore -U "$POSTGRES_USER" -d restore_check --exit-on-error' < "$DIR/postgres.dump"
+mongo "mongorestore $AUTH --archive --gzip --drop --nsFrom \"\$MONGO_DB.*\" --nsTo 'restore_check.*' --quiet" < "$DIR/mongo.archive.gz"
+
+echo "Base en service, puis base restaurée (un écart = écrit après la sauvegarde) :"
+for table in orders.customers orders.orders orders.order_items payments.payments inventory.stock; do
+  echo "  $table : $(pg "psql -U \"\$POSTGRES_USER\" -d \"\$POSTGRES_DB\" -tAc 'SELECT count(*) FROM $table'") / $(pg "psql -U \"\$POSTGRES_USER\" -d restore_check -tAc 'SELECT count(*) FROM $table'")"
 done
-
-echo "== MongoDB"
-docker compose exec -T mongodb sh -c 'mongorestore -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --archive --gzip --drop --nsFrom "$MONGO_DB.*" --nsTo "restore_check.*" --quiet' < "$DIR/mongo.archive.gz"
-docker compose exec -T mongodb sh -c 'for db in "$MONGO_DB" restore_check; do printf "%s : produits=" "$db"; mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet --eval "db.getSiblingDB(\"$db\").catalog.countDocuments()"; done'
-
-echo "== Data Lake"
-tar -tzf "$DIR/datalake.tar.gz" | wc -l | xargs echo "fichiers dans l'archive :"
+mongo "mongosh $AUTH --quiet --eval 'for (const n of [process.env.MONGO_DB, \"restore_check\"]) print(\"  produits \" + n + \" : \" + db.getSiblingDB(n).catalog.countDocuments())'"
+echo "  fichiers du Data Lake dans l'archive : $(tar -tf "$DIR/datalake.tar" | wc -l | tr -d ' ')"
+echo "Restauration vérifiée en $((SECONDS - started)) s. Les bases de test sont effacées."

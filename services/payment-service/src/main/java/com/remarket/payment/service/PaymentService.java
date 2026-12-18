@@ -2,6 +2,7 @@ package com.remarket.payment.service;
 
 import java.util.Arrays;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -80,7 +81,7 @@ public class PaymentService {
                 status, failureReason, paymentId);
         PaymentResponse payment = getById(paymentId);
         enqueue(status.equals("paid") ? "payment_succeeded" : "payment_failed",
-                payment, correlationId);
+                payment, request.user_id(), correlationId);
         return new PaymentResult(payment, true);
     }
 
@@ -125,7 +126,7 @@ public class PaymentService {
                 result.getTimestamp("updated_at").toInstant());
     }
 
-    private void enqueue(String eventType, PaymentResponse payment, String correlationId) {
+    private void enqueue(String eventType, PaymentResponse payment, UUID userId, String correlationId) {
         Map<String, Object> payload = new java.util.LinkedHashMap<>();
         payload.put("payment_id", payment.id().toString());
         payload.put("order_id", payment.order_id().toString());
@@ -135,11 +136,16 @@ public class PaymentService {
         if (payment.failure_reason() != null) {
             payload.put("failure_reason", payment.failure_reason());
         }
+        if (userId != null) {       // permet à Spark d'adresser l'alerte au bon client
+            payload.put("user_id", userId.toString());
+        }
 
         Map<String, Object> event = Map.of(
                 "event_id", UUID.randomUUID().toString(),
                 "event_type", eventType,
-                "occurred_at", Instant.now().toString(),
+                "event_version", 1,
+                "source", "payment-service",
+                "occurred_at", Instant.now().truncatedTo(ChronoUnit.MILLIS).toString(),
                 "correlation_id", correlationId,
                 "payload", payload);
         try {
@@ -148,7 +154,7 @@ public class PaymentService {
                             + "VALUES (?, ?, ?, CAST(? AS jsonb))",
                     UUID.fromString((String) event.get("event_id")),
                     eventType,
-                    payment.id().toString(),
+                    payment.order_id().toString(),
                     objectMapper.writeValueAsString(event));
         } catch (JsonProcessingException exception) {
             throw new IllegalStateException("Unable to serialize payment event", exception);

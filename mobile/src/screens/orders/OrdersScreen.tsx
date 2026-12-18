@@ -93,8 +93,8 @@ export function OrdersScreen({ navigation }: Props) {
         offset: String(offset),
       });
       if (search.trim()) params.set("search", search.trim());
-      const result = await apiRequest<MobileOrder[]>(`/api/orders?${params.toString()}`);
-      setOrders(result);
+      const result = await apiRequest<{ items: MobileOrder[] }>(`/orders?${params.toString()}`);
+      setOrders(result.items);
     } catch (cause: unknown) {
       setError(toApiError(cause));
     } finally {
@@ -127,20 +127,13 @@ export function OrdersScreen({ navigation }: Props) {
           />
         }
       >
-        <View>
-          <Text style={styles.eyebrow}>ESPACE CLIENT</Text>
-          <Text style={styles.title}>Mes commandes</Text>
-          <Text style={styles.subtitle}>
-            Historique actualisé depuis le service Commandes.
-          </Text>
-        </View>
         <TextInput
           value={search}
           onChangeText={(value) => {
             setSearch(value);
             setOffset(0);
           }}
-          placeholder="Rechercher par numéro ou statut"
+          placeholder="Rechercher par numéro"
           accessibilityLabel="Rechercher dans les commandes"
           style={styles.search}
         />
@@ -196,7 +189,7 @@ export function OrdersScreen({ navigation }: Props) {
               >
                 <Card>
                   <View style={styles.orderHeader}>
-                    <Text style={styles.orderId}>Commande #{order.id}</Text>
+                    <Text style={styles.orderId}>Commande n° {order.id}</Text>
                     <StatusBadge status={order.status} />
                   </View>
                   <Text style={styles.total}>{formatEur(order.total_cents)}</Text>
@@ -234,18 +227,6 @@ export function OrdersScreen({ navigation }: Props) {
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.bg },
   content: { padding: theme.spacing.lg, gap: theme.spacing.md },
-  eyebrow: {
-    color: theme.muted,
-    fontSize: 11,
-    fontWeight: "700",
-    letterSpacing: 0.8,
-  },
-  title: {
-    color: theme.ink,
-    fontSize: 24,
-    fontWeight: "700",
-    marginTop: theme.spacing.xs,
-  },
   subtitle: {
     color: theme.muted,
     fontSize: 13,

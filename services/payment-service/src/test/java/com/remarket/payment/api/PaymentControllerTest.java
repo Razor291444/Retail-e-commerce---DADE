@@ -86,7 +86,7 @@ class PaymentControllerTest {
                         .header("Idempotency-Key", "key-1")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"order_id\":\"" + UUID.randomUUID() + "\",\"amount_cents\":0}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isUnprocessableEntity());
 
         verify(paymentService, never()).create(any(), any(), any());
     }

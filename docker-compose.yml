@@ -1,519 +1,458 @@
+# Plateforme Zando. Lancement : ./start.sh
+# Adresse du site : http://localhost
+name: market
+
+x-logging: &logging
+  driver: json-file
+  options: {max-size: "10m", max-file: "3", labels: "com.docker.compose.service,com.docker.compose.project"}
+
+x-python-env: &python-env
+  AUTH_JWKS_URL: http://auth-service:8005/.well-known/jwks.json
+  KAFKA_BOOTSTRAP_SERVERS: &brokers kafka-1:9092,kafka-2:9092,kafka-3:9092
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+  OTEL_TRACES_SAMPLER_ARG: ${TRACE_SAMPLING:-1.0}
+
+x-kafka: &kafka
+  image: apache/kafka:3.9.0
+  mem_limit: 640m
+  restart: unless-stopped
+  logging: *logging
+  healthcheck:
+    test: ["CMD-SHELL", "nc -z localhost 9092"]
+    interval: 5s
+    timeout: 3s
+    retries: 30
+
 x-kafka-env: &kafka-env
   CLUSTER_ID: 4L6g3nShT-eMCtK--X86sw
   KAFKA_PROCESS_ROLES: broker,controller
+  KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
   KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
   KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
-  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
-  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+  KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka-1:9093,2@kafka-2:9093,3@kafka-3:9093
+  KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+  # Chaque message est copié sur 3 brokers et confirmé par 2 : on peut en perdre un.
   KAFKA_DEFAULT_REPLICATION_FACTOR: 3
   KAFKA_MIN_INSYNC_REPLICAS: 2
   KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 3
+  KAFKA_OFFSETS_TOPIC_NUM_PARTITIONS: 6
   KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
   KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
-  KAFKA_NUM_PARTITIONS: 3
+  KAFKA_TRANSACTION_STATE_LOG_NUM_PARTITIONS: 6
   KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
   KAFKA_LOG_DIRS: /var/lib/kafka/data
-  KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"
+  KAFKA_HEAP_OPTS: -Xms256m -Xmx256m
 
-x-kafka-healthcheck: &kafka-healthcheck
-  test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
-  interval: 10s
-  timeout: 10s
-  retries: 30
-  start_period: 30s
+x-python-service: &python-service
+  restart: unless-stopped
+  mem_limit: 256m
+  logging: *logging
+
+x-java-service: &java-service
+  restart: unless-stopped
+  mem_limit: 512m
+  logging: *logging
+
+x-spark: &spark
+  image: market/spark
+  build: ./Streaming/spark
+  restart: unless-stopped
+  logging: *logging
+
+x-s3-env: &s3-env
+  S3_ENDPOINT: http://rustfs:9000
+  S3_BUCKET: ${S3_BUCKET}
+  S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+  S3_SECRET_KEY: ${RUSTFS_SECRET_KEY}
 
 services:
+  # ---------------------------------------------------------------- Stockage
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: remarket
-      POSTGRES_USER: remarket
-      POSTGRES_PASSWORD: remarket
-    ports: ["5432:5432"]
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=120", "-c", "log_min_duration_statement=500"]
+    ports: ["127.0.0.1:${POSTGRES_PORT:-5433}:5432"]
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    mem_limit: 512m
+    restart: unless-stopped
+    logging: *logging
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U remarket -d remarket"]
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 5s
-      timeout: 3s
       retries: 20
-      start_period: 10s
-  java-postgres:
+
+  # Un schéma et un compte SQL par service. Rejoué sans risque à chaque démarrage.
+  db-init:
     image: postgres:16-alpine
     environment:
-      POSTGRES_DB: dbMarketplace
-      POSTGRES_USER: ${JAVA_POSTGRES_USER:-marketplace_admin}
-      POSTGRES_PASSWORD: ${JAVA_POSTGRES_PASSWORD:-change-me-local}
-    volumes:
-      - java-postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d dbMarketplace"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 10s
-  java-postgres-init:
-    image: postgres:16-alpine
-    environment:
-      PGPASSWORD: ${JAVA_POSTGRES_PASSWORD:-change-me-local}
-      POSTGRES_USER: ${JAVA_POSTGRES_USER:-marketplace_admin}
-      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD:-change-me-auth}
-      PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD:-change-me-payments}
-    volumes:
-      - ./Storage/postgres/java_services_init.sql:/schema.sql:ro
-    depends_on:
-      java-postgres:
-        condition: service_healthy
-    command:
-      - sh
-      - -c
-      - >-
-        psql -X -v ON_ERROR_STOP=1
-        -v auth_pw="$$AUTH_DB_PASSWORD"
-        -v payments_pw="$$PAYMENTS_DB_PASSWORD"
-        -h java-postgres -U "$${POSTGRES_USER:-marketplace_admin}"
-        -d dbMarketplace -f /schema.sql
-    restart: "no"
-  postgres-schema:
-    image: postgres:16-alpine
-    environment:
-      PGPASSWORD: remarket
-    volumes:
-      - ./Storage/postgres/market_postgres_schema.sql:/schema.sql:ro
-    depends_on:
-      postgres:
-        condition: service_healthy
-    entrypoint: ["psql"]
-    command: ["-X", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "remarket", "-d", "remarket", "-f", "/schema.sql"]
-    restart: "no"
-  analytics-alerts-schema:
-    image: postgres:16-alpine
-    environment:
-      PGPASSWORD: remarket
-    volumes:
-      - ./Storage/postgres/analytics_alerts.sql:/schema.sql:ro
-    depends_on:
-      postgres-schema:
-        condition: service_completed_successfully
-    entrypoint: ["psql"]
-    command: ["-X", "-v", "ON_ERROR_STOP=1", "-h", "postgres", "-U", "remarket", "-d", "remarket", "-f", "/schema.sql"]
-    restart: "no"
+      PGHOST: postgres
+      PGDATABASE: ${POSTGRES_DB}
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      ORDERS_DB_PASSWORD: ${ORDERS_DB_PASSWORD}
+      INVENTORY_DB_PASSWORD: ${INVENTORY_DB_PASSWORD}
+      PAYMENTS_DB_PASSWORD: ${PAYMENTS_DB_PASSWORD}
+      AUTH_DB_PASSWORD: ${AUTH_DB_PASSWORD}
+      ANALYTICS_DB_PASSWORD: ${ANALYTICS_DB_PASSWORD}
+      LAKE_DB_PASSWORD: ${LAKE_DB_PASSWORD}
+    volumes: ["./Storage/postgres/init:/init:ro"]
+    entrypoint: ["sh", "/init/init.sh"]
+    depends_on: {postgres: {condition: service_healthy}}
+
   mongodb:
     image: mongo:7
+    command: ["--wiredTigerCacheSizeGB", "0.25"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
       MONGO_DB: ${MONGO_DB}
       CATALOG_MONGO_USER: ${CATALOG_MONGO_USER}
       CATALOG_MONGO_PASSWORD: ${CATALOG_MONGO_PASSWORD}
-    ports: ["27017:27017"]
+    ports: ["127.0.0.1:${MONGO_PORT:-27018}:27017"]
     volumes:
       - mongo-data:/data/db
       - ./Storage/mongodb/mongo_init.js:/docker-entrypoint-initdb.d/01-mongo-init.js:ro
-  rabbitmq:
-    image: rabbitmq:3.13-management-alpine
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-remarket}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-change_me}
-    ports: ["5672:5672", "15672:15672"]
-    healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
+    mem_limit: 640m
+    restart: unless-stopped
+    logging: *logging
+    healthcheck:       # 1re fois : le compte du Catalogue existe-t-il ? Ensuite, simple test du port (mongosh est lourd).
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          if [ -f /tmp/ready ]; then exec 3<>/dev/tcp/127.0.0.1/27017; else
+          timeout -k 1 8 mongosh --quiet "mongodb://$$CATALOG_MONGO_USER:$$CATALOG_MONGO_PASSWORD@127.0.0.1/$$MONGO_DB?authSource=$$MONGO_DB"
+          --eval 'db.catalog.findOne({}, {_id: 1})' >/dev/null && touch /tmp/ready; fi
+      interval: 15s
+      timeout: 10s
+      retries: 12
 
-  kafka:
-    image: apache/kafka:3.9.0
-    ports: ["29092:29092"]
-    environment:
-      <<: *kafka-env
-      KAFKA_NODE_ID: 1
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:29092
-    volumes:
-      - kafka-data:/var/lib/kafka/data
-    healthcheck: *kafka-healthcheck
-
-  kafka-2:
-    image: apache/kafka:3.9.0
-    ports: ["29093:29093"]
-    environment:
-      <<: *kafka-env
-      KAFKA_NODE_ID: 2
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29093
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-2:9092,EXTERNAL://localhost:29093
-    volumes:
-      - kafka-2-data:/var/lib/kafka/data
-    healthcheck: *kafka-healthcheck
-
-  kafka-3:
-    image: apache/kafka:3.9.0
-    ports: ["29094:29094"]
-    environment:
-      <<: *kafka-env
-      KAFKA_NODE_ID: 3
-      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:29094
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka-3:9092,EXTERNAL://localhost:29094
-    volumes:
-      - kafka-3-data:/var/lib/kafka/data
-    healthcheck: *kafka-healthcheck
-
-  kafka-init:
-    image: apache/kafka:3.9.0
-    depends_on:
-      kafka:
-        condition: service_healthy
-      kafka-2:
-        condition: service_healthy
-      kafka-3:
-        condition: service_healthy
-    restart: "no"
-    entrypoint: ["/bin/sh", "-c"]
-    command:
-      - |
-        for t in orders-events inventory-events payments-events catalog-events auth-events clickstream-events; do
-          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092,kafka-2:9092,kafka-3:9092 --create --if-not-exists \
-            --topic $$t --partitions 3 --replication-factor 3 \
-            --config retention.ms=604800000 --config min.insync.replicas=2
-        done
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --describe
-
-  kafka-ui:
-    image: kafbat/kafka-ui:latest
-    ports: ["18090:8080"]
-    environment:
-      KAFKA_CLUSTERS_0_NAME: market
-      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092,kafka-2:9092,kafka-3:9092
-    depends_on:
-      kafka:
-        condition: service_healthy
-  event-generator:
-    build: ./Streaming/event-generator
-    profiles: ["tools"]
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
-    depends_on:
-      kafka-init:
-        condition: service_completed_successfully
-  spark-streaming:
-    build: ./Streaming/spark-streaming
-    environment:
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
-      ANALYTICS_DATABASE_URL: ${ANALYTICS_DATABASE_URL:-postgresql://remarket:remarket@postgres:5432/remarket}
-      ALERT_ORDER_SPIKE_COUNT: ${ALERT_ORDER_SPIKE_COUNT:-10}
-      ALERT_CART_ABANDON_MINUTES: ${ALERT_CART_ABANDON_MINUTES:-30}
-      ALERT_WATERMARK_DELAY: ${ALERT_WATERMARK_DELAY:-2 minutes}
-      ALERT_SWEEP_INTERVAL_SECONDS: ${ALERT_SWEEP_INTERVAL_SECONDS:-10}
-      PROMETHEUS_PORT: 9100
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
-    volumes:
-      - spark-checkpoints:/checkpoints
-    ports: ["9100:9100"]
-    depends_on:
-      kafka-init:
-        condition: service_completed_successfully
-      analytics-alerts-schema:
-        condition: service_completed_successfully
-    restart: on-failure
   rustfs:
     image: rustfs/rustfs:latest
     command: ["/data"]
     environment:
-      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-remarket}
-      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-remarket-change-me}
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY}
       RUSTFS_ADDRESS: ":9000"
       RUSTFS_CONSOLE_ADDRESS: ":9001"
       RUSTFS_CONSOLE_ENABLE: "true"
-    ports:
-      - "${RUSTFS_S3_PORT:-19000}:9000"
-      - "${RUSTFS_CONSOLE_PORT:-19001}:9001"
-    volumes:
-      - ./Storage/datalake:/data
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes: ["lake-data:/data"]
+    mem_limit: 384m
     restart: unless-stopped
-  data-lake:
-    build: ./infrastructure/data-lake
+    logging: *logging
+
+  lake-init:
+    <<: *spark
+    restart: "no"
+    environment: *s3-env
+    command: ["python3", "/app/create_bucket.py"]
+    depends_on: {rustfs: {condition: service_started}}
+
+  # Remplit les bases au premier lancement, ne fait rien ensuite.
+  seed:
+    build: ./Storage/data-generator
+    command: ["--if-empty", "--profile", "${SEED_PROFILE:-demo}"]
     environment:
-      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
-      MONGO_URI: mongodb://${CATALOG_MONGO_USER:-catalog_svc}:${CATALOG_MONGO_PASSWORD:-catalog_dev_password}@mongodb:27017/${MONGO_DB:-remarket}?authSource=${MONGO_DB:-remarket}
-      MONGO_DATABASE: ${MONGO_DB:-remarket}
-      S3_ENDPOINT: http://rustfs:9000
-      S3_BUCKET: ${S3_BUCKET:-remarket-lake}
-      S3_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-remarket}
-      S3_SECRET_KEY: ${RUSTFS_SECRET_KEY:-remarket-change-me}
-      BATCH_INTERVAL_SECONDS: ${BATCH_INTERVAL_SECONDS:-900}
-      BATCH_CHUNK_SIZE: ${BATCH_CHUNK_SIZE:-5000}
-      STREAM_POLL_SECONDS: ${STREAM_POLL_SECONDS:-2}
-      STREAM_BATCH_SIZE: ${STREAM_BATCH_SIZE:-500}
-      PROMETHEUS_PORT: 9101
-      LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
-      LAKE_PSEUDO_KEY: ${LAKE_PSEUDO_KEY:-dev-only-change-me}
-    ports: ["9101:9101"]
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@mongodb:27017/?authSource=admin
+      MONGO_DB: ${MONGO_DB}
     depends_on:
-      postgres-schema:
-        condition: service_completed_successfully
-      mongodb:
-        condition: service_started
-      rustfs:
-        condition: service_started
-    restart: on-failure
-    healthcheck:
-      test: ["CMD", "python", "healthcheck.py"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 10s
+      mongodb: {condition: service_healthy}
+      payment-service: {condition: service_healthy}     # crée les tables du schéma payments
+
+  # ---------------------------------------------------------------- Événements
+  kafka-1:
+    <<: *kafka
+    environment: {<<: *kafka-env, KAFKA_NODE_ID: 1, KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka-1:9092"}
+    volumes: ["kafka-1-data:/var/lib/kafka/data"]
+  kafka-2:
+    <<: *kafka
+    environment: {<<: *kafka-env, KAFKA_NODE_ID: 2, KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka-2:9092"}
+    volumes: ["kafka-2-data:/var/lib/kafka/data"]
+  kafka-3:
+    <<: *kafka
+    environment: {<<: *kafka-env, KAFKA_NODE_ID: 3, KAFKA_ADVERTISED_LISTENERS: "PLAINTEXT://kafka-3:9092"}
+    volumes: ["kafka-3-data:/var/lib/kafka/data"]
+
+  kafka-init:
+    image: apache/kafka:3.9.0
+    environment: {BROKERS: *brokers, KAFKA_HEAP_OPTS: "-Xmx128m"}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        for topic in orders-events inventory-events payments-events catalog-events auth-events clickstream-events; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$BROKERS" --create --if-not-exists --topic "$$topic" \
+            --partitions 3 --replication-factor 3 --config retention.ms=604800000 --config min.insync.replicas=2 || exit 1
+        done
+    depends_on:
+      kafka-1: {condition: service_healthy}
+      kafka-2: {condition: service_healthy}
+      kafka-3: {condition: service_healthy}
+
+  kafka-ui:
+    image: kafbat/kafka-ui:latest
+    profiles: [tools]
+    ports: ["127.0.0.1:8090:8080"]
+    environment: {KAFKA_CLUSTERS_0_NAME: market, KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: *brokers}
+
+  # ---------------------------------------------------------------- Services métier
   auth-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: auth-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket, JWT_SECRET=change-me-in-production]
-    ports: ["18081:8000"]
-    depends_on:
-      postgres-schema:
-        condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.auth.rule=PathPrefix(`/api/auth`)", "traefik.http.services.auth.loadbalancer.server.port=8000"]
-  java-auth-service:
+    <<: *java-service
     build: ./services/auth-service
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
-      SERVER_PORT: 8005
-      SPRING_DATASOURCE_URL: jdbc:postgresql://java-postgres:5432/dbMarketplace
-      SPRING_DATASOURCE_USERNAME: ${AUTH_DB_USER:-auth_svc}
-      SPRING_DATASOURCE_PASSWORD: ${AUTH_DB_PASSWORD:-change-me-auth}
-      JWT_PRIVATE_KEY_PATH: ${JWT_PRIVATE_KEY_PATH:-}
-      JWT_PUBLIC_KEY_PATH: ${JWT_PUBLIC_KEY_PATH:-}
-      JWT_KEY_ID: ${JWT_KEY_ID:-remarket-auth-key}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
-      AUTH_EVENTS_TOPIC: ${AUTH_EVENTS_TOPIC:-auth-events}
-      MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector:4318/v1/traces
-      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
-      AUTH_CORS_ALLOWED_ORIGINS: "${AUTH_CORS_ALLOWED_ORIGINS:-http://localhost:8089,http://127.0.0.1:8089,http://10.55.10.227:8089,http://localhost:8088,http://localhost:19006,http://127.0.0.1:19006},http://localhost:5173,http://127.0.0.1:5173,http://172.28.80.1:5173,http://localhost:8081,http://127.0.0.1:8081,http://10.101.27.137:8081,http://localhost:8283,http://127.0.0.1:8283"
-      OTP_DELIVERY_URL: ${OTP_DELIVERY_URL:-}
-      OTP_DELIVERY_BEARER_TOKEN: ${OTP_DELIVERY_BEARER_TOKEN:-}
-      AUTH_SEED_TEST_USERS: ${AUTH_SEED_TEST_USERS:-false}
-      AUTH_SEED_SERVICE_EMAIL: ${AUTH_SEED_SERVICE_EMAIL:-}
-      AUTH_SEED_SERVICE_PASSWORD: ${AUTH_SEED_SERVICE_PASSWORD:-}
-      AUTH_SEED_ADMIN_EMAIL: ${AUTH_SEED_ADMIN_EMAIL:-}
-      AUTH_SEED_ADMIN_PASSWORD: ${AUTH_SEED_ADMIN_PASSWORD:-}
-      AUTH_SEED_CUSTOMER_EMAIL: ${AUTH_SEED_CUSTOMER_EMAIL:-}
-      AUTH_SEED_CUSTOMER_PASSWORD: ${AUTH_SEED_CUSTOMER_PASSWORD:-}
-      AUTH_SEED_CATALOG_MANAGER_EMAIL: ${AUTH_SEED_CATALOG_MANAGER_EMAIL:-}
-      AUTH_SEED_CATALOG_MANAGER_PASSWORD: ${AUTH_SEED_CATALOG_MANAGER_PASSWORD:-}
-      AUTH_SEED_ANALYST_EMAIL: ${AUTH_SEED_ANALYST_EMAIL:-}
-      AUTH_SEED_ANALYST_PASSWORD: ${AUTH_SEED_ANALYST_PASSWORD:-}
-      AUTH_SEED_LOGISTICS_EMAIL: ${AUTH_SEED_LOGISTICS_EMAIL:-}
-      AUTH_SEED_LOGISTICS_PASSWORD: ${AUTH_SEED_LOGISTICS_PASSWORD:-}
-    volumes:
-      - ${JWT_KEY_DIRECTORY:-./secrets/jwt}:/run/secrets/jwt:ro
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      SPRING_DATASOURCE_USERNAME: auth_svc
+      SPRING_DATASOURCE_PASSWORD: ${AUTH_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: *brokers
+      JWT_PRIVATE_KEY_PATH: /run/secrets/jwt/private.pem
+      JWT_PUBLIC_KEY_PATH: /run/secrets/jwt/public.pem
+      JWT_ACCESS_TOKEN_MINUTES: 15
+      OTEL_TRACES_SAMPLER_ARG: ${TRACE_SAMPLING:-1.0}
+      AUTH_SEED_TEST_USERS: "true"
+      AUTH_SEED_SERVICE_EMAIL: &service-email service@market.example
+      AUTH_SEED_SERVICE_PASSWORD: ${SERVICE_ACCOUNT_PASSWORD}
+      AUTH_SEED_ADMIN_EMAIL: admin@market.example
+      AUTH_SEED_ADMIN_PASSWORD: ${DEMO_PASSWORD}
+      AUTH_SEED_CATALOG_MANAGER_EMAIL: catalogue@market.example
+      AUTH_SEED_CATALOG_MANAGER_PASSWORD: ${DEMO_PASSWORD}
+      AUTH_SEED_ANALYST_EMAIL: analyste@market.example
+      AUTH_SEED_ANALYST_PASSWORD: ${DEMO_PASSWORD}
+      AUTH_SEED_LOGISTICS_EMAIL: logistique@market.example
+      AUTH_SEED_LOGISTICS_PASSWORD: ${DEMO_PASSWORD}
+      AUTH_SEED_CUSTOMER_EMAIL: client@market.example
+      AUTH_SEED_CUSTOMER_PASSWORD: ${DEMO_PASSWORD}
+      # Numéros fictifs, réservés par l'Arcep à cet usage. L'administrateur peut les changer dans « Accès & rôles ».
+      AUTH_SEED_PHONES: client@market.example=+33639980001,admin@market.example=+33639980002,catalogue@market.example=+33639980003,analyste@market.example=+33639980004,logistique@market.example=+33639980005
+      OTP_DELIVERY_URL: http://sms-gateway:8000/sms
+      OTP_DELIVERY_BEARER_TOKEN: ${SMS_GATEWAY_TOKEN}
+    volumes: ["./secrets/jwt:/run/secrets/jwt:ro"]
     depends_on:
-      java-postgres-init:
-        condition: service_completed_successfully
-      kafka:
-        condition: service_healthy
-    healthcheck:
+      db-init: {condition: service_completed_successfully}
+      kafka-init: {condition: service_completed_successfully}
+    healthcheck: &java-health
       test: ["CMD", "curl", "-fsS", "http://localhost:8005/actuator/health/readiness"]
       interval: 10s
       timeout: 5s
-      retries: 12
-      start_period: 30s
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.java-auth-public.rule=Path(`/v1/auth/login`) || Path(`/v1/auth/refresh`) || Path(`/v1/auth/otp/request`) || Path(`/v1/auth/otp/verify`)"
-      - "traefik.http.routers.java-auth-public.entrypoints=web"
-      - "traefik.http.routers.java-auth-public.middlewares=mobile-cors,request-context@docker,auth-rate-limit@docker"
-      - "traefik.http.routers.java-auth-public.service=java-auth"
-      - "traefik.http.routers.java-auth-protected.rule=Path(`/v1/auth/logout`) || Path(`/v1/admin`) || PathPrefix(`/v1/admin/`)"
-      - "traefik.http.routers.java-auth-protected.entrypoints=web"
-      - "traefik.http.routers.java-auth-protected.middlewares=mobile-cors,request-context@docker,auth-rate-limit@docker,jwt-authz@docker"
-      - "traefik.http.routers.java-auth-protected.service=java-auth"
-      - "traefik.http.routers.java-jwks.rule=Path(`/.well-known/jwks.json`)"
-      - "traefik.http.routers.java-jwks.entrypoints=web"
-      - "traefik.http.routers.java-jwks.middlewares=request-context@docker"
-      - "traefik.http.routers.java-jwks.service=java-auth"
-      - "traefik.http.services.java-auth.loadbalancer.server.port=8005"
-  gateway-authz:
-    build:
-      context: ./Plateforme_API
-      dockerfile: gateway-authz/Dockerfile
-    environment:
-      AUTH_JWKS_URL: ${AUTH_JWKS_URL:-http://java-auth-service:8005/.well-known/jwks.json}
-    depends_on:
-      java-auth-service:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=2)"]
-      interval: 10s
-      timeout: 3s
-      retries: 5
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.services.gateway-authz.loadbalancer.server.port=8000"
-      - "traefik.http.middlewares.request-context.forwardauth.address=http://gateway-authz:8000/correlation"
-      - "traefik.http.middlewares.request-context.forwardauth.trustForwardHeader=true"
-      - "traefik.http.middlewares.request-context.forwardauth.authResponseHeaders=X-Request-ID"
-      - "traefik.http.middlewares.jwt-authz.forwardauth.address=http://gateway-authz:8000/authorize"
-      - "traefik.http.middlewares.jwt-authz.forwardauth.trustForwardHeader=true"
-      - "traefik.http.middlewares.jwt-authz.forwardauth.authResponseHeaders=X-Authenticated-Sub,X-Authenticated-Roles,X-Request-ID"
-      - "traefik.http.middlewares.auth-rate-limit.ratelimit.average=10"
-      - "traefik.http.middlewares.auth-rate-limit.ratelimit.period=1m"
-      - "traefik.http.middlewares.auth-rate-limit.ratelimit.burst=20"
-      - "traefik.http.middlewares.api-rate-limit.ratelimit.average=100"
-      - "traefik.http.middlewares.api-rate-limit.ratelimit.period=1m"
-      - "traefik.http.middlewares.api-rate-limit.ratelimit.burst=200"
-  catalog-service:
-    build:
-      context: ./Plateforme_API/catalog-service
-      dockerfile: Dockerfile
-    environment:
-      MONGO_URL: mongodb://${CATALOG_MONGO_USER}:${CATALOG_MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=${MONGO_DB}
-      MONGO_DATABASE: ${MONGO_DB}
-      MONGO_COLLECTION: catalog
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
-    ports: ["18082:8000"]
-    depends_on:
-      mongodb:
-        condition: service_started
-      kafka-init:
-        condition: service_completed_successfully
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.catalog.rule=PathPrefix(`/graphql`)"
-      - "traefik.http.routers.catalog.middlewares=mobile-cors,catalog-graphql-prefix"
-      - "traefik.http.middlewares.catalog-graphql-prefix.addprefix.prefix=/v1"
-      - "traefik.http.services.catalog.loadbalancer.server.port=8000"
-  inventory-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: inventory-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
-    ports: ["18083:8000"]
-    depends_on:
-      analytics-alerts-schema:
-        condition: service_completed_successfully
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.inventory.rule=PathPrefix(`/api/inventory`)"
-      - "traefik.http.routers.inventory.middlewares=mobile-cors"
-      - "traefik.http.services.inventory.loadbalancer.server.port=8000"
-  order-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: order-service/Dockerfile
-    environment:
-      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
-      CATALOG_URL: http://catalog-service:8000/v1
-      INVENTORY_URL: http://inventory-service:8000
-      PAYMENT_URL: http://java-payment-service:8006
-      SERVICE_ACCOUNT_EMAIL: ${AUTH_SEED_SERVICE_EMAIL:-}
-      SERVICE_ACCOUNT_PASSWORD: ${AUTH_SEED_SERVICE_PASSWORD:-}
-      PAYMENT_SIMULATION_ENABLED: ${PAYMENT_SIMULATION_ENABLED:-false}
-    ports: ["18084:8000"]
-    depends_on:
-      postgres:
-        condition: service_healthy
-      catalog-service:
-        condition: service_started
-      inventory-service:
-        condition: service_started
-      data-lake:
-        condition: service_healthy
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.orders.rule=PathPrefix(`/api/orders`)"
-      - "traefik.http.routers.orders.middlewares=mobile-cors"
-      - "traefik.http.services.orders.loadbalancer.server.port=8000"
+      retries: 18
+      start_period: 20s
+
   payment-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: payment-service/Dockerfile
-    environment: [DATABASE_URL=postgresql://remarket:remarket@postgres:5432/remarket]
-    ports: ["18085:8000"]
-    depends_on:
-      postgres-schema:
-        condition: service_completed_successfully
-    labels: ["traefik.enable=true", "traefik.http.routers.payment.rule=PathPrefix(`/api/payments`)", "traefik.http.services.payment.loadbalancer.server.port=8000"]
-  java-payment-service:
+    <<: *java-service
     build: ./services/payment-service
     environment:
       SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
-      SERVER_PORT: 8006
-      SPRING_DATASOURCE_URL: jdbc:postgresql://java-postgres:5432/dbMarketplace
-      SPRING_DATASOURCE_USERNAME: ${PAYMENTS_DB_USER:-payments_svc}
-      SPRING_DATASOURCE_PASSWORD: ${PAYMENTS_DB_PASSWORD:-change-me-payments}
-      AUTH_JWKS_URI: http://java-auth-service:8005/.well-known/jwks.json
-      PAYMENT_SIMULATION_ENABLED: ${PAYMENT_SIMULATION_ENABLED:-false}
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092}
-      PAYMENTS_EVENTS_TOPIC: ${PAYMENTS_EVENTS_TOPIC:-payments-events}
-      MANAGEMENT_OTLP_TRACING_ENDPOINT: http://otel-collector:4318/v1/traces
-      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      SPRING_DATASOURCE_USERNAME: payments_svc
+      SPRING_DATASOURCE_PASSWORD: ${PAYMENTS_DB_PASSWORD}
+      KAFKA_BOOTSTRAP_SERVERS: *brokers
+      AUTH_JWKS_URI: http://auth-service:8005/.well-known/jwks.json
+      PAYMENT_SIMULATION_ENABLED: "true"                # aucun vrai paiement : > 200 € = refusé
+      OTEL_TRACES_SAMPLER_ARG: ${TRACE_SAMPLING:-1.0}
     depends_on:
-      java-postgres-init:
-        condition: service_completed_successfully
-      kafka:
-        condition: service_healthy
-      java-auth-service:
-        condition: service_healthy
+      db-init: {condition: service_completed_successfully}
+      kafka-init: {condition: service_completed_successfully}
     healthcheck:
+      <<: *java-health
       test: ["CMD", "curl", "-fsS", "http://localhost:8006/actuator/health/readiness"]
-      interval: 10s
-      timeout: 5s
-      retries: 12
-      start_period: 30s
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.java-payment.rule=PathPrefix(`/v1/payments`)"
-      - "traefik.http.routers.java-payment.entrypoints=web"
-      - "traefik.http.routers.java-payment.middlewares=request-context@docker,api-rate-limit@docker,jwt-authz@docker"
-      - "traefik.http.services.java-payment.loadbalancer.server.port=8006"
-  alerts-service:
-    build:
-      context: ./Plateforme_API
-      dockerfile: alerts-service/Dockerfile
+
+  catalog-service:
+    <<: *java-service
+    build: ./services/catalog-service
     environment:
-      DATABASE_URL: postgresql://remarket:remarket@postgres:5432/remarket
-      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-kafka:9092,kafka-2:9092,kafka-3:9092}
-      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
-      OTEL_TRACES_SAMPLER_ARG: ${OTEL_TRACES_SAMPLER_ARG:-0.1}
-    ports: ["18086:8000"]
+      MONGO_URL: mongodb://${CATALOG_MONGO_USER}:${CATALOG_MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=${MONGO_DB}
+      KAFKA_BOOTSTRAP_SERVERS: *brokers
+      AUTH_JWKS_URI: http://auth-service:8005/.well-known/jwks.json
     depends_on:
-      analytics-alerts-schema:
-        condition: service_completed_successfully
-      kafka:
-        condition: service_healthy
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.routers.alerts.rule=PathPrefix(`/api/alerts`) || PathPrefix(`/v1/clickstream-events`)"
-      - "traefik.http.routers.alerts.entrypoints=web"
-      - "traefik.http.routers.alerts.middlewares=mobile-cors"
-      - "traefik.http.services.alerts.loadbalancer.server.port=8000"
-  traefik:
-    image: traefik:v3.2
-    command: --api.insecure=true --providers.docker=true --providers.docker.exposedbydefault=false --entrypoints.web.address=:80
-    ports: ["80:80", "18088:8080"]
-    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
-    depends_on: [auth-service, java-auth-service, catalog-service, inventory-service, order-service, payment-service, java-payment-service]
-    labels:
-      - "traefik.enable=true"
-      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolalloworiginlist=http://localhost:8081,http://127.0.0.1:8081,http://localhost:8283,http://127.0.0.1:8283"
-      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolallowmethods=GET,OPTIONS,POST,PUT,PATCH,DELETE"
-      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolallowheaders=Authorization,Content-Type,Idempotency-Key,X-Request-ID"
-      - "traefik.http.middlewares.mobile-cors.headers.accesscontrolmaxage=600"
-      - "traefik.http.middlewares.mobile-cors.headers.addvaryheader=true"
-  frontend:
-    build: ./Frontend_web
-    ports: ["3000:80"]
-    depends_on: [traefik]
+      mongodb: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+    healthcheck:
+      <<: *java-health
+      test: ["CMD", "curl", "-fsS", "http://localhost:8000/actuator/health"]
+
+  inventory-service:
+    <<: *python-service
+    build: {context: ./services, args: {SERVICE: inventory-service}}
+    environment:
+      <<: *python-env
+      DATABASE_URL: postgresql://inventory_svc:${INVENTORY_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on:
+      seed: {condition: service_completed_successfully}
+
+  order-service:
+    <<: *python-service
+    build: {context: ./services, args: {SERVICE: order-service}}
+    environment:
+      <<: *python-env
+      DATABASE_URL: postgresql://orders_svc:${ORDERS_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      SERVICE_ACCOUNT_EMAIL: *service-email
+      SERVICE_ACCOUNT_PASSWORD: ${SERVICE_ACCOUNT_PASSWORD}
+      ORDER_PAYMENT_WINDOW_MINUTES: ${ORDER_PAYMENT_WINDOW_MINUTES:-10}     # moins que les 15 min de réservation du stock
+    depends_on:
+      seed: {condition: service_completed_successfully}
+
+  dashboard-service:
+    <<: *python-service
+    build: {context: ./services, args: {SERVICE: dashboard-service}}
+    environment:
+      <<: *python-env
+      DATABASE_URL: postgresql://analytics_svc:${ANALYTICS_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on:
+      db-init: {condition: service_completed_successfully}
+      kafka-init: {condition: service_completed_successfully}
+
+  sms-gateway:
+    <<: *python-service
+    build: {context: ./services, args: {SERVICE: sms-gateway}}
+    ports: ["127.0.0.1:8091:8000"]                      # téléphone de démonstration : jamais ouvert au réseau
+    environment:
+      <<: *python-env
+      SMS_GATEWAY_TOKEN: ${SMS_GATEWAY_TOKEN}
+      TWILIO_ACCOUNT_SID: ${TWILIO_ACCOUNT_SID:-}
+      TWILIO_AUTH_TOKEN: ${TWILIO_AUTH_TOKEN:-}
+      TWILIO_FROM: ${TWILIO_FROM:-}
+
+  gateway-authz:
+    <<: *python-service
+    build: {context: ./services, args: {SERVICE: gateway-authz}}
+    environment: *python-env
+
+  # ---------------------------------------------------------------- Données
+  spark-streaming:
+    <<: *spark
+    mem_limit: 1700m
+    environment:
+      <<: *s3-env
+      KAFKA_BOOTSTRAP_SERVERS: *brokers
+      ANALYTICS_DATABASE_URL: postgresql://analytics_svc:${ANALYTICS_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      ALERT_ORDER_SPIKE_COUNT: ${ALERT_ORDER_SPIKE_COUNT:-30}
+      ALERT_CART_ABANDON_MINUTES: ${ALERT_CART_ABANDON_MINUTES:-30}
+      ALERT_WAREHOUSE_FILL_PCT: ${ALERT_WAREHOUSE_FILL_PCT:-90}
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4317
+      OTEL_TRACES_SAMPLER_ARG: "0.1"
+    volumes: ["spark-checkpoints:/checkpoints"]
+    depends_on:
+      lake-init: {condition: service_completed_successfully}
+      kafka-init: {condition: service_completed_successfully}
+      seed: {condition: service_completed_successfully}
+
+  lakehouse:
+    <<: *spark
+    command: ["python3", "/app/lake_orchestrator.py"]
+    mem_limit: 1600m
+    cpu_shares: 128      # le batch laisse toujours passer le site et le temps réel
+    cpus: 2
+    environment:
+      <<: *s3-env
+      LAKE_DATABASE_URL: postgresql://lake_svc:${LAKE_DB_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      LAKE_JDBC_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB}
+      LAKE_DB_USER: lake_svc
+      LAKE_DB_PASSWORD: ${LAKE_DB_PASSWORD}
+      MONGO_URI: mongodb://${CATALOG_MONGO_USER}:${CATALOG_MONGO_PASSWORD}@mongodb:27017/${MONGO_DB}?authSource=${MONGO_DB}
+      LAKE_PSEUDO_KEY: ${LAKE_PSEUDO_KEY}
+      LAKE_DRIVER_MEMORY: ${LAKE_DRIVER_MEMORY:-900m}
+      BATCH_INTERVAL_SECONDS: ${BATCH_INTERVAL_SECONDS:-3600}
+    depends_on:
+      lake-init: {condition: service_completed_successfully}
+      seed: {condition: service_completed_successfully}
+
+  # ---------------------------------------------------------------- Accès
+  gateway:
+    image: traefik:v3.6
+    ports: ["80:80", "127.0.0.1:8088:8080"]
+    volumes:
+      - ./infrastructure/gateway/traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./infrastructure/gateway/routes.yml:/etc/traefik/routes.yml:ro
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *logging
+
+  ui:
+    build: {context: ., dockerfile: ui/Dockerfile}
+    mem_limit: 64m
+    restart: unless-stopped
+    logging: *logging
+
+  # ---------------------------------------------------------------- Observabilité
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--storage.tsdb.retention.time=7d"]
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - ./infrastructure/observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infrastructure/observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "true"         # lecture seule, et seulement depuis ce PC
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/market.json
+    ports: ["127.0.0.1:3001:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infrastructure/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  tempo:
+    image: grafana/tempo:2.7.2
+    command: ["--config.file=/etc/tempo.yml"]
+    user: "0"
+    volumes:
+      - ./infrastructure/observability/tempo.yml:/etc/tempo.yml:ro
+      - tempo-data:/var/tempo
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  loki:
+    image: grafana/loki:3.4.2
+    command: ["-config.file=/etc/loki.yml"]
+    volumes:
+      - ./infrastructure/observability/loki.yml:/etc/loki.yml:ro
+      - loki-data:/loki
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *logging
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.120.0
+    command: ["--config=/etc/otel-collector.yml"]
+    user: "0"                   # les journaux de Docker ne sont lisibles que par root
+    volumes:
+      - ./infrastructure/observability/otel-collector.yml:/etc/otel-collector.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - otel-data:/var/lib/otelcol
+    mem_limit: 320m
+    restart: unless-stopped
+    logging: *logging
+
 volumes:
   postgres-data:
-  java-postgres-data:
   mongo-data:
-  kafka-data:
+  lake-data:
+  kafka-1-data:
   kafka-2-data:
   kafka-3-data:
   spark-checkpoints:
   prometheus-data:
   grafana-data:
   tempo-data:
+  loki-data:
+  otel-data:

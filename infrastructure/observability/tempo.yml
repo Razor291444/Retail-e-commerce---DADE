@@ -17,6 +17,7 @@ compactor:
   compaction:
     block_retention: 24h
 
+
 storage:
   trace:
     backend: local

@@ -5,7 +5,7 @@ spring:
   application:
     name: payment-service
   datasource:
-    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/dbMarketplace}
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/remarket}
     username: ${SPRING_DATASOURCE_USERNAME:payments_svc}
     password: ${SPRING_DATASOURCE_PASSWORD:}
   flyway:
@@ -47,7 +47,7 @@ management:
 logging:
   config: classpath:logback-spring.xml
 security:
-  jwk-set-uri: ${AUTH_JWKS_URI:http://java-auth-service:8005/.well-known/jwks.json}
+  jwk-set-uri: ${AUTH_JWKS_URI:http://auth-service:8005/.well-known/jwks.json}
 payment:
   simulation:
     enabled: ${PAYMENT_SIMULATION_ENABLED:false}

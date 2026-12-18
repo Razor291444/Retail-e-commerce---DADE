@@ -1,15 +1,18 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Image,
   Pressable,
   SafeAreaView,
+  ScrollView,
   StyleSheet,
   Text,
-  TextInput,
   View,
 } from 'react-native';
-import { apiRequest } from '../../api/httpClient';
-import type { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../../navigation/types';
+import { internationalPhone } from '../../utils/phone';
+import { apiRequest } from '../../api/httpClient';
 import { useAuth } from '../../store/AuthContext';
 import type { RbacRole, TokenPair } from '../../types/models';
 import { Button } from '../../components/common/Button';
@@ -35,234 +38,150 @@ function toTokenPair(response: AuthResponse): TokenPair {
   };
 }
 
-export const LoginScreen: React.FC<NativeStackScreenProps<RootStackParamList, 'Login'>> = ({ navigation }) => {
+const RESEND_SECONDS = 30;
+const PASSWORD_MIN = 8;
+
+/** Se connecter par mot de passe ou par SMS, ou créer son compte. Ensuite, on revient où on était. */
+export const LoginScreen: React.FC = () => {
   const { login } = useAuth();
-  const [mode, setMode] = useState<'password' | 'otp'>('password');
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const [way, setWay] = useState<'email' | 'sms' | 'signup'>('email');
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [phone, setPhone] = useState('+33612345678');
-  const [otpDigits, setOtpDigits] = useState<string[]>(['', '', '', '', '', '']);
-  const [otpRequested, setOtpRequested] = useState(false);
+  const [phone, setPhone] = useState('');
+  const [sentTo, setSentTo] = useState('');
+  const [code, setCode] = useState('');
+  const [realSms, setRealSms] = useState(true);
+  const [wait, setWait] = useState(0);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const inputRefs = useRef<(TextInput | null)[]>([]);
 
-  const otpCode = otpDigits.join('');
+  useEffect(() => {
+    if (!wait) return;
+    const timer = setTimeout(() => setWait(wait - 1), 1000);
+    return () => clearTimeout(timer);
+  }, [wait]);
 
-  const handleDigitChange = (index: number, value: string) => {
-    const clean = value.replace(/[^0-9]/g, '').slice(-1);
-    const next = [...otpDigits];
-    next[index] = clean;
-    setOtpDigits(next);
-    if (clean && index < 5) {
-      inputRefs.current[index + 1]?.focus();
-    }
-  };
-
-  const handlePasswordLogin = async () => {
+  const run = async (work: () => Promise<void>) => {
     setLoading(true);
     setErrorMsg(null);
     try {
-      const res = await apiRequest<AuthResponse>('/auth/login', {
-        method: 'POST',
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
-      await login(toTokenPair(res));
-      navigation.goBack();
+      await work();
     } catch (err: any) {
-      setErrorMsg(
-        err?.status === 401
-          ? 'Email ou mot de passe incorrect.'
-          : err?.status === 429
-          ? 'Trop de tentatives. Patientez avant de réessayer.'
-          : err?.message || 'Service Authentification inaccessible.'
-      );
+      setErrorMsg(err?.message || 'Le service de connexion ne répond pas.');
     } finally {
       setLoading(false);
     }
   };
 
-  const handleRequestOtp = async () => {
-    setLoading(true);
-    setErrorMsg(null);
-    try {
-      await apiRequest('/auth/otp/request', {
-        method: 'POST',
-        body: JSON.stringify({ phone_number: phone.trim() }),
-      });
-      setOtpRequested(true);
-    } catch (err: any) {
-      setErrorMsg(
-        err?.status === 429
-          ? 'Trop de demandes de code. Patientez avant de réessayer.'
-          : err?.message || "Échec d'envoi du code SMS."
-      );
-    } finally {
-      setLoading(false);
-    }
+  const open = async (path: string, body: Record<string, string>, customerName?: string) => {
+    await login(toTokenPair(await apiRequest<AuthResponse>(path, { method: 'POST', body: JSON.stringify(body) })));
+    // Le compte existe déjà à ce stade : si l'enregistrement du nom échoue, le client peut quand même commander.
+    if (customerName) await apiRequest('/customers/me', { method: 'PUT', body: JSON.stringify({ name: customerName }) }).catch(() => undefined);
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.replace('MainTabs');
   };
 
-  const handleVerifyOtp = async () => {
-    setLoading(true);
+  const sendCode = () => run(async () => {
+    const number = internationalPhone(phone);
+    if (!number) throw new Error('Ce numéro n’est pas valide. Exemple : 06 12 34 56 78');
+    const answer = await apiRequest<{ real_sms?: boolean }>('/auth/otp/request', { method: 'POST', body: JSON.stringify({ phone_number: number }) });
+    setRealSms(answer.real_sms !== false);
+    setSentTo(number);
+    setCode('');
+    setWait(RESEND_SECONDS);
+  });
+
+  const signUp = () => run(async () => {
+    if (name.trim().length < 2) throw new Error('Indiquez votre nom.');
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) throw new Error('Cet email n’est pas valide. Exemple : prenom@exemple.fr');
+    if (password.length < PASSWORD_MIN) throw new Error(`Le mot de passe doit avoir au moins ${PASSWORD_MIN} caractères.`);
+    await open('/auth/register', { email: email.trim().toLowerCase(), password }, name.trim());
+  });
+
+  const choose = (next: 'email' | 'sms' | 'signup') => {
+    setWay(next);
     setErrorMsg(null);
-    try {
-      const res = await apiRequest<AuthResponse>('/auth/otp/verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          phone_number: phone.trim(),
-          code: otpCode,
-        }),
-      });
-      await login(toTokenPair(res));
-      navigation.goBack();
-    } catch (err: any) {
-      setErrorMsg(
-        err?.status === 429
-          ? 'Trop de codes incorrects. Demandez un nouveau code plus tard.'
-          : 'Code SMS invalide ou expiré.'
-      );
-    } finally {
-      setLoading(false);
-    }
   };
 
   return (
     <SafeAreaView style={styles.safe}>
-      <View style={styles.header}>
-        <Text style={styles.brand}>Market Mobile</Text>
-        <Text style={styles.badge}>Votre espace marché</Text>
-      </View>
-
-      <View style={styles.card}>
-        <View style={styles.segment}>
-          <Pressable
-            onPress={() => setMode('password')}
-            style={[styles.segBtn, mode === 'password' && styles.segActive]}
-          >
-            <Text
-              style={[
-                styles.segText,
-                mode === 'password' && styles.segTextActive,
-              ]}
-            >
-              Mot de passe
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={() => setMode('otp')}
-            style={[styles.segBtn, mode === 'otp' && styles.segActive]}
-          >
-            <Text
-              style={[styles.segText, mode === 'otp' && styles.segTextActive]}
-            >
-              SMS OTP
-            </Text>
-          </Pressable>
+      <ScrollView keyboardShouldPersistTaps="handled">
+        <View style={styles.header}>
+          <Image source={require('../../../assets/logo.png')} style={styles.logo} accessibilityLabel="Logo Zando" />
+          <Text style={styles.brand}>Zando</Text>
         </View>
 
-        {errorMsg && (
-          <View style={styles.errorBox}>
-            <Text style={styles.errorText}>{errorMsg}</Text>
+        <View style={styles.card}>
+          {way === 'signup' ? <Text style={styles.title} accessibilityRole="header">Créer un compte</Text> : (
+          <View style={styles.tabs} accessibilityRole="tablist">
+            {([['email', 'Email'], ['sms', 'Code par SMS']] as const).map(([id, label]) => (
+              <Pressable key={id} onPress={() => choose(id)} accessibilityRole="tab" accessibilityState={{ selected: way === id }} style={[styles.tab, way === id && styles.tabOn]}>
+                <Text style={[styles.tabText, way === id && styles.tabTextOn]}>{label}</Text>
+              </Pressable>
+            ))}
           </View>
-        )}
+          )}
 
-        {mode === 'password' ? (
-          <View style={styles.formFields}>
-            <TextField
-              label="Email"
-              autoCapitalize="none"
-              keyboardType="email-address"
-              value={email}
-              onChangeText={setEmail}
-            />
-            <TextField
-              label="Mot de passe"
-              secureTextEntry
-              revealable
-              value={password}
-              onChangeText={setPassword}
-            />
-            <Button
-              label="Se connecter"
-              loading={loading}
-              onPress={handlePasswordLogin}
-              style={styles.action}
-            />
-          </View>
-        ) : (
-          <View style={styles.formFields}>
-            <TextField
-              label="Numéro de téléphone"
-              keyboardType="phone-pad"
-              value={phone}
-              onChangeText={setPhone}
-            />
-            <Button
-              label="Envoyer un code à 6 chiffres"
-              variant="secondary"
-              loading={loading}
-              onPress={handleRequestOtp}
-              style={styles.action}
-            />
+          {errorMsg && (
+            <View style={styles.errorBox} accessibilityRole="alert">
+              <Text style={styles.errorText}>{errorMsg}</Text>
+            </View>
+          )}
 
-            {otpRequested && (
-              <>
-                <Text style={styles.label}>
-                  Code SMS OTP (valable 5 min, max 3 essais)
-                </Text>
-                <View style={styles.otpRow}>
-                  {otpDigits.map((digit, idx) => (
-                    <TextInput
-                      key={idx}
-                      ref={(el) => {
-                        inputRefs.current[idx] = el;
-                      }}
-                      keyboardType="number-pad"
-                      maxLength={1}
-                      accessibilityLabel={`Code OTP chiffre ${idx + 1}`}
-                      value={digit}
-                      onChangeText={(val) => handleDigitChange(idx, val)}
-                      style={styles.otpBox}
-                    />
-                  ))}
-                </View>
-                <Button
-                  label="Vérifier le code & Se connecter"
-                  loading={loading}
-                  disabled={otpCode.length < 6}
-                  onPress={handleVerifyOtp}
-                  style={styles.action}
-                />
-              </>
-            )}
-          </View>
-        )}
-      </View>
+          {way === 'signup' ? (
+            <View style={styles.formFields}>
+              <TextField label="Nom et prénom" required autoComplete="name" maxLength={100} value={name} onChangeText={setName} />
+              <TextField label="Email" required autoCapitalize="none" keyboardType="email-address" autoComplete="email" value={email} onChangeText={setEmail} />
+              <TextField label="Mot de passe" required secureTextEntry revealable autoCapitalize="none" autoComplete="new-password" maxLength={72} hint={`Au moins ${PASSWORD_MIN} caractères.`} value={password} onChangeText={setPassword} />
+              <Button label="Créer mon compte" loading={loading} disabled={!name.trim() || !email.trim() || !password} onPress={() => void signUp()} style={styles.action} />
+              <Button label="J’ai déjà un compte" variant="quiet" disabled={loading} onPress={() => choose('email')} />
+            </View>
+          ) : way === 'email' ? (
+            <View style={styles.formFields}>
+              <TextField label="Email" required autoCapitalize="none" keyboardType="email-address" autoComplete="email" value={email} onChangeText={setEmail} />
+              <TextField label="Mot de passe" required secureTextEntry revealable value={password} onChangeText={setPassword} />
+              <Button label="Se connecter" loading={loading} disabled={!email.trim() || !password} onPress={() => void run(() => open('/auth/login', { email: email.trim().toLowerCase(), password }))} style={styles.action} />
+              <Button label="Créer un compte" variant="quiet" disabled={loading} onPress={() => choose('signup')} />
+            </View>
+          ) : !sentTo ? (
+            <View style={styles.formFields}>
+              <TextField label="Numéro de téléphone" required keyboardType="phone-pad" autoComplete="tel" placeholder="06 12 34 56 78" hint="Le numéro enregistré sur votre compte." value={phone} onChangeText={setPhone} />
+              <Button label="Recevoir un code" loading={loading} disabled={!phone.trim()} onPress={() => void sendCode()} style={styles.action} />
+            </View>
+          ) : (
+            <View style={styles.formFields}>
+              <Text style={styles.muted}>
+                {realSms
+                  ? `Si le ${sentTo} est enregistré sur un compte, un code vient de lui être envoyé.`
+                  : `Mode démonstration : aucun vrai SMS n’est envoyé. Si le ${sentTo} est enregistré sur un compte, son code s’affiche sur l’ordinateur du projet, à l’adresse http://localhost:8091.`}
+                {' '}Il est valable 5 minutes.
+              </Text>
+              <TextField label="Code reçu" required keyboardType="number-pad" autoComplete="sms-otp" textContentType="oneTimeCode" value={code} onChangeText={(text) => setCode(text.replace(/\D/g, '').slice(0, 6))} />
+              <Button label="Se connecter" loading={loading} disabled={code.length !== 6} onPress={() => void run(() => open('/auth/otp/verify', { phone_number: sentTo, code }))} style={styles.action} />
+              <Button label={wait ? `Renvoyer dans ${wait} s` : 'Renvoyer le code'} variant="quiet" disabled={loading || wait > 0} onPress={() => void sendCode()} />
+              <Button label="Changer de numéro" variant="quiet" disabled={loading} onPress={() => { setSentTo(''); setErrorMsg(null); }} />
+            </View>
+          )}
+        </View>
+      </ScrollView>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
   safe: { flex: 1, backgroundColor: theme.bg },
-  header: {
-    backgroundColor: theme.headerDark,
-    paddingHorizontal: 20,
-    paddingVertical: 16,
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-  },
-  brand: { color: theme.card, fontSize: 18, fontWeight: '800', letterSpacing: -0.3 },
-  badge: {
-    color: theme.accent,
-    backgroundColor: theme.accentSoft,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-    fontSize: 11,
-    fontWeight: '600',
-    overflow: 'hidden',
-  },
+  header: { alignItems: 'center', paddingTop: 28, gap: 6 },
+  logo: { width: 72, height: 72 },
+  brand: { color: theme.accent, fontSize: 26, fontWeight: '800', letterSpacing: -0.5 },
+  tabs: { flexDirection: 'row', backgroundColor: theme.greyBg, borderRadius: theme.radius.md, padding: 4, marginBottom: 18 },
+  tab: { flex: 1, alignItems: 'center', paddingVertical: 10, borderRadius: theme.radius.sm },
+  tabOn: { backgroundColor: theme.card },
+  tabText: { color: theme.muted, fontWeight: '600' },
+  tabTextOn: { color: theme.ink },
+  title: { color: theme.ink, fontSize: 20, fontWeight: '700', marginBottom: 18 },
+  muted: { color: theme.muted, lineHeight: 20 },
   card: {
     marginHorizontal: 16,
     marginTop: 28,
@@ -278,36 +197,6 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   formFields: { gap: 14 },
-  segment: {
-    flexDirection: 'row',
-    backgroundColor: theme.greyBg,
-    borderRadius: theme.radius.lg,
-    padding: 4,
-    marginBottom: 18,
-  },
-  segBtn: { flex: 1, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
-  segActive: { backgroundColor: theme.card, elevation: 1 },
-  segText: { fontSize: 13, fontWeight: '600', color: theme.muted },
-  segTextActive: { color: theme.ink },
-  label: { fontSize: 12, fontWeight: '700', color: theme.neutral, marginBottom: 6 },
-  otpRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    gap: 6,
-    marginBottom: 14,
-  },
-  otpBox: {
-    flex: 1,
-    height: 48,
-    borderWidth: 1,
-    borderColor: theme.line,
-    borderRadius: 11,
-    textAlign: 'center',
-    fontSize: 18,
-    fontWeight: '700',
-    backgroundColor: theme.bg,
-    color: theme.ink,
-  },
   action: { marginTop: 4, marginBottom: 12 },
   errorBox: {
     backgroundColor: theme.badBg,
@@ -320,4 +209,3 @@ const styles = StyleSheet.create({
   errorText: { color: theme.bad, fontSize: 12, lineHeight: 18 },
 });
 
-export { OtpVerifyScreen } from '../AuthScreens';
