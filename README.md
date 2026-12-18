@@ -1,6 +1,8 @@
-# Zando
+# Zando (et non Zalando!!)
 
-Marketplace alimentaire construite comme une vraie plateforme data : microservices, événements Kafka, calculs Spark en temps réel, Data Lake et supervision.
+Zándo (souvent écrit Zando) signifie « marché » (et plus précisément « grand marché »), il appartient avant tout au lingala et au kikongo. 
+
+C'est une Marketplace alimentaire construite comme une vraie plateforme data : microservices, événements Kafka, calculs Spark en temps réel, Data Lake et supervision.
 
 ## Lancer
 
