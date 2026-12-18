@@ -9,6 +9,7 @@ import com.remarket.auth.api.AuthDtos.LoginRequest;
 import com.remarket.auth.api.AuthDtos.OtpAccepted;
 import com.remarket.auth.api.AuthDtos.OtpRequest;
 import com.remarket.auth.api.AuthDtos.OtpVerifyRequest;
+import com.remarket.auth.api.AuthDtos.RegisterRequest;
 import com.remarket.auth.api.AuthDtos.TokenRequest;
 import com.remarket.auth.api.AuthDtos.TokenResponse;
 import com.remarket.auth.api.AuthDtos.UpdateUserRequest;
@@ -46,6 +47,14 @@ public class AuthController {
             @RequestAttribute(RequestIdFilter.MDC_KEY) String requestId) {
         return tokenResponse(authService.login(request.email(), request.password(), requestId),
                 "Email ou mot de passe incorrect.");
+    }
+
+    @PostMapping("/v1/auth/register")
+    public ResponseEntity<TokenResponse> register(
+            @Valid @RequestBody RegisterRequest request,
+            @RequestAttribute(RequestIdFilter.MDC_KEY) String requestId) {
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(authService.register(request.email(), request.password(), requestId));
     }
 
     @PostMapping("/v1/auth/refresh")

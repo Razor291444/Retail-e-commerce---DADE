@@ -69,6 +69,22 @@ class AuthControllerTest {
     }
 
     @Test
+    void registersWithoutLoginAndRefusesAShortPassword() throws Exception {
+        when(authService.register(eq("new@example.test"), eq("motdepasse"), anyString()))
+                .thenReturn(new TokenResponse("access", "refresh", "Bearer", List.of("customer"), 900, "new@example.test"));
+
+        mockMvc.perform(post("/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.test\",\"password\":\"motdepasse\",\"role\":\"admin\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.roles[0]").value("customer"));
+        mockMvc.perform(post("/v1/auth/register")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"email\":\"new@example.test\",\"password\":\"court\"}"))
+                .andExpect(status().is4xxClientError());
+    }
+
+    @Test
     void returnsUnauthorizedForInvalidCredentials() throws Exception {
         when(authService.login(eq("member@example.test"), eq("wrong-password"), anyString()))
                 .thenReturn(new LoginResult(null, false));

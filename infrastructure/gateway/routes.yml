@@ -2,7 +2,7 @@
 http:
   routers:
     login:
-      rule: "Method(`POST`) && (Path(`/v1/auth/login`) || Path(`/v1/auth/refresh`) || Path(`/v1/auth/otp/request`) || Path(`/v1/auth/otp/verify`))"
+      rule: "Method(`POST`) && (Path(`/v1/auth/login`) || Path(`/v1/auth/register`) || Path(`/v1/auth/refresh`) || Path(`/v1/auth/otp/request`) || Path(`/v1/auth/otp/verify`))"
       middlewares: [cors, login-rate-limit]
       service: auth
     jwks:
@@ -56,7 +56,7 @@ http:
       rateLimit: {average: 100, period: 1s, burst: 200}
     cors:                                   # utile seulement pour l'application mobile ouverte dans un navigateur
       headers:
-        accessControlAllowOriginListRegex: ["^http://(localhost|127\\.0\\.0\\.1|192\\.168\\.[0-9.]+|10\\.[0-9.]+)(:[0-9]+)?$"]
+        accessControlAllowOriginListRegex: ["^http://(localhost|127\\.0\\.0\\.1|192\\.168\\.[0-9.]+|10\\.[0-9.]+|172\\.(1[6-9]|2[0-9]|3[01])\\.[0-9.]+)(:[0-9]+)?$"]
         accessControlAllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
         accessControlAllowHeaders: [Authorization, Content-Type, Idempotency-Key, X-Request-ID]
         accessControlMaxAge: 600

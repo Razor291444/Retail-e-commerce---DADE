@@ -39,6 +39,7 @@ public class SecurityConfiguration {
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/v1/auth/login",
+                                "/v1/auth/register",
                                 "/v1/auth/refresh",
                                 "/v1/auth/otp/request",
                                 "/v1/auth/otp/verify")

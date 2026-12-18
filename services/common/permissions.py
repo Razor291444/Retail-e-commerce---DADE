@@ -38,6 +38,7 @@ RULES: tuple[Rule, ...] = (
     _rule("POST", "/v1/orders/simulation", {ADMIN}, "E", "Simuler une vente"),
     _rule("PATCH", "/v1/orders/{id}/status", {ADMIN, LOGISTICS}, "E", "Faire avancer une commande"),
     _rule("GET", "/v1/customers", {ADMIN}, "L", "Chercher un client"),
+    _rule("PUT", "/v1/customers/me", {CUSTOMER}, "E", "Enregistrer son nom de client"),
     _rule("POST", "/v1/graphql", set(ANY_ROLE), "L", "Lire le catalogue (aussi sans connexion)", public=True),
     _rule("GET", "/v1/inventory", {ADMIN, CATALOG, ANALYST, LOGISTICS, SERVICE}, "L", "Lire les stocks"),
     _rule("GET", "/v1/inventory/products", {ADMIN, CATALOG, ANALYST, LOGISTICS}, "L", "Stock par produit, entrepôt par entrepôt"),

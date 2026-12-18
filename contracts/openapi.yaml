@@ -35,6 +35,17 @@ paths:
         '200': {description: Jetons, content: {application/json: {schema: {$ref: '#/components/schemas/Tokens'}}}}
         '401': {$ref: '#/components/responses/Error'}
         '429': {$ref: '#/components/responses/Error'}
+  /v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Créer son compte client (toujours le rôle customer)
+      security: []
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [email, password], properties: {email: {type: string, format: email, maxLength: 320}, password: {type: string, format: password, minLength: 8, maxLength: 72}}}}}}
+      responses:
+        '201': {description: 'Compte créé, client connecté', content: {application/json: {schema: {$ref: '#/components/schemas/Tokens'}}}}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
   /v1/auth/refresh:
     post:
       tags: [Auth]
@@ -197,6 +208,14 @@ paths:
         - {$ref: '#/components/parameters/limit'}
       responses:
         '200': {description: 'Clients : id et nom', content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/customers/me:
+    put:
+      tags: [Commandes]
+      summary: Enregistrer le nom du client connecté
+      requestBody: {required: true, content: {application/json: {schema: {type: object, required: [name], properties: {name: {type: string, minLength: 2, maxLength: 100}}}}}}
+      responses:
+        '200': {description: 'Fiche client : id et nom', content: {application/json: {schema: {type: object, properties: {id: {type: integer}, name: {type: string}}}}}}
         default: {$ref: '#/components/responses/Error'}
 
   /v1/graphql:

@@ -211,6 +211,23 @@ def advance_order(order_id: int, body: StatusRequest, claims: dict = allow("PATC
     return visible(repository.get(order_id), claims)
 
 
+class CustomerProfile(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def clean(cls, value: str) -> str:
+        value = " ".join(value.split())
+        if len(value) < 2:
+            raise ValueError("Nom trop court")
+        return value
+
+
+@app.put("/v1/customers/me")
+def save_profile(body: CustomerProfile, claims: dict = allow("PUT", "/v1/customers/me")):
+    return repository.save_customer(uuid.UUID(claims["sub"]), body.name)
+
+
 @app.get("/v1/customers")
 def list_customers(search: str = Query(min_length=2, max_length=100), limit: int = Query(default=10, ge=1, le=50),
                    claims: dict = allow("GET", "/v1/customers")):

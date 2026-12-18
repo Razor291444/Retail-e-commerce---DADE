@@ -20,6 +20,12 @@ public final class AuthDtos {
             @NotBlank @Size(max = 256) String password) {
     }
 
+    /** Inscription d'un client. Le rôle n'est pas demandé : il est toujours « customer ». 72 caractères : limite de bcrypt. */
+    public record RegisterRequest(
+            @NotBlank @Email @Size(max = 320) String email,
+            @NotBlank @Size(min = 8, max = 72) String password) {
+    }
+
     public record TokenRequest(@NotBlank @Size(max = 256) String refresh_token) {
     }
 

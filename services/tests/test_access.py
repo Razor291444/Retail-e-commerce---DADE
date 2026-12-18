@@ -84,7 +84,7 @@ class MatrixTests(unittest.TestCase):
 
     def test_contract_describes_exactly_the_same_routes(self):
         paths = yaml.safe_load(CONTRACT.read_text())["paths"]
-        public = {"POST /v1/auth/login", "POST /v1/auth/refresh", "POST /v1/auth/otp/request", "POST /v1/auth/otp/verify"}
+        public = {"POST /v1/auth/login", "POST /v1/auth/register", "POST /v1/auth/refresh", "POST /v1/auth/otp/request", "POST /v1/auth/otp/verify"}
         documented = {f"{verb.upper()} {path}" for path, verbs in paths.items() for verb in verbs if verb != "parameters"}
         self.assertEqual(documented - public, {f"{r.method} {r.path}" for r in RULES})
 

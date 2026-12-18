@@ -37,7 +37,7 @@ Nommage : `<domaine>-events`. 3 partitions, rétention 7 jours.
 | `inventory-events` | `warehouse_id` (ou `product_id` pour un nouveau stock) | Stock | `stock_updated`, `warehouse_capacity_updated`, `stock_initialized`, `stock_initialization_failed` |
 | `payments-events` | `order_id` (référence de paiement) | Paiement | `payment_succeeded`, `payment_failed` |
 | `catalog-events` | `product_id` | Catalogue | `product_created`, `product_updated`, `product_price_updated`, `product_deleted` |
-| `auth-events` | identifiant de l'utilisateur | Auth | `user_authenticated`, `authentication_failed`, `user_created`, `role_changed`, `user_enabled`, `user_disabled` |
+| `auth-events` | identifiant de l'utilisateur | Auth | `user_authenticated`, `authentication_failed`, `user_registered`, `user_created`, `role_changed`, `user_enabled`, `user_disabled` |
 | `clickstream-events` | `session_id` | Dashboard, pour le web et le mobile | `product_viewed`, `cart_item_added`, `checkout_started` |
 
 ## 3. Pourquoi ces choix

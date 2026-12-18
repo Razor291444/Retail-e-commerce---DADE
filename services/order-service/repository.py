@@ -189,6 +189,14 @@ def search(subject: uuid.UUID | None, status: str | None, text: str | None, limi
         "failure_reason": r[4], "customer_id": r[5], "customer_name": r[6], "items_count": int(r[7] or 0)} for r in rows]}
 
 
+def save_customer(subject: uuid.UUID, name: str) -> dict[str, Any]:
+    """Fiche du client connecté : créée à l'inscription, ou renommée."""
+    with pool.connection() as conn:
+        row = conn.execute("INSERT INTO orders.customers(name, auth_subject) VALUES (%s, %s) "
+                           "ON CONFLICT (auth_subject) DO UPDATE SET name = EXCLUDED.name RETURNING id, name", (name, subject)).fetchone()
+    return {"id": row[0], "name": row[1]}
+
+
 def customers(text: str, limit: int) -> list[dict[str, Any]]:
     with pool.connection() as conn:
         rows = conn.execute(f"SELECT c.id, c.name FROM orders.customers c WHERE {PLAIN_NAME} LIKE %s ORDER BY c.name, c.id LIMIT %s",

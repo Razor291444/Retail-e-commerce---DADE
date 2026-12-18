@@ -30,6 +30,7 @@ import com.remarket.auth.api.TooManyOtpAttemptsException;
 @Service
 public class AuthService {
     private static final String INVALID_CREDENTIALS = "Session expirée, reconnectez-vous.";
+    private static final String CUSTOMER_ROLE = "customer";
     private static final int OTP_MAX_REQUESTS = 5;      // par numéro et par quart d'heure : un SMS coûte de l'argent
     private final JdbcTemplate jdbc;
     private final PasswordEncoder passwordEncoder;
@@ -220,18 +221,20 @@ public class AuthService {
                         result.getString("phone_number")));
     }
 
+    /** Inscription depuis l'application : toujours le rôle client, et la personne est connectée tout de suite. */
+    @Transactional
+    public TokenResponse register(String email, String password, String requestId) {
+        UUID userId = insertUser(email.toLowerCase(java.util.Locale.ROOT), password, CUSTOMER_ROLE);
+        TokenResponse tokens = issueTokens(userId, List.of(CUSTOMER_ROLE));
+        recordAudit("user_registered", userId, "/v1/auth/register", 201);
+        enqueue("user_registered", userId.toString(), Map.of("user_sub", userId.toString()), requestId);
+        return tokens;
+    }
+
     @Transactional
     public UserView createUser(String email, String password, String roleName, String phoneNumber, UUID adminId) {
-        long roleId = roleId(roleName);
-        UUID userId = UUID.randomUUID();
         String normalizedEmail = email.toLowerCase(java.util.Locale.ROOT);
-        int inserted = jdbc.update(
-                "INSERT INTO auth.users (id, email, password_hash) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING",
-                userId, normalizedEmail, passwordEncoder.encode(password));
-        if (inserted == 0) {
-            throw new ApiException(HttpStatus.CONFLICT, "Un compte existe déjà avec cet email.");
-        }
-        jdbc.update("INSERT INTO auth.user_roles (user_id, role_id) VALUES (?, ?)", userId, roleId);
+        UUID userId = insertUser(normalizedEmail, password, roleName);
         if (phoneNumber != null) {
             savePhoneNumber(userId, phoneNumber);
         }
@@ -264,6 +267,19 @@ public class AuthService {
         requireUser(userId);
         savePhoneNumber(userId, phoneNumber.isEmpty() ? null : phoneNumber);
         recordAudit("phone_changed", adminId, "/v1/admin/users/{id}", 204);
+    }
+
+    private UUID insertUser(String email, String password, String roleName) {
+        long roleId = roleId(roleName);
+        UUID userId = UUID.randomUUID();
+        int inserted = jdbc.update(
+                "INSERT INTO auth.users (id, email, password_hash) VALUES (?, ?, ?) ON CONFLICT (email) DO NOTHING",
+                userId, email, passwordEncoder.encode(password));
+        if (inserted == 0) {
+            throw new ApiException(HttpStatus.CONFLICT, "Un compte existe déjà avec cet email.");
+        }
+        jdbc.update("INSERT INTO auth.user_roles (user_id, role_id) VALUES (?, ?)", userId, roleId);
+        return userId;
     }
 
     private void savePhoneNumber(UUID userId, String phoneNumber) {

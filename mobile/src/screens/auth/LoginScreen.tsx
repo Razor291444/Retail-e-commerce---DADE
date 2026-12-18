@@ -39,12 +39,14 @@ function toTokenPair(response: AuthResponse): TokenPair {
 }
 
 const RESEND_SECONDS = 30;
+const PASSWORD_MIN = 8;
 
-/** Deux façons de se connecter : le mot de passe, ou un code reçu par SMS. Ensuite, on revient où on était. */
+/** Se connecter par mot de passe ou par SMS, ou créer son compte. Ensuite, on revient où on était. */
 export const LoginScreen: React.FC = () => {
   const { login } = useAuth();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const [way, setWay] = useState<'email' | 'sms'>('email');
+  const [way, setWay] = useState<'email' | 'sms' | 'signup'>('email');
+  const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
@@ -73,8 +75,10 @@ export const LoginScreen: React.FC = () => {
     }
   };
 
-  const open = async (path: string, body: Record<string, string>) => {
+  const open = async (path: string, body: Record<string, string>, customerName?: string) => {
     await login(toTokenPair(await apiRequest<AuthResponse>(path, { method: 'POST', body: JSON.stringify(body) })));
+    // Le compte existe déjà à ce stade : si l'enregistrement du nom échoue, le client peut quand même commander.
+    if (customerName) await apiRequest('/customers/me', { method: 'PUT', body: JSON.stringify({ name: customerName }) }).catch(() => undefined);
     if (navigation.canGoBack()) navigation.goBack();
     else navigation.replace('MainTabs');
   };
@@ -89,7 +93,14 @@ export const LoginScreen: React.FC = () => {
     setWait(RESEND_SECONDS);
   });
 
-  const choose = (next: 'email' | 'sms') => {
+  const signUp = () => run(async () => {
+    if (name.trim().length < 2) throw new Error('Indiquez votre nom.');
+    if (!/^\S+@\S+\.\S+$/.test(email.trim())) throw new Error('Cet email n’est pas valide. Exemple : prenom@exemple.fr');
+    if (password.length < PASSWORD_MIN) throw new Error(`Le mot de passe doit avoir au moins ${PASSWORD_MIN} caractères.`);
+    await open('/auth/register', { email: email.trim().toLowerCase(), password }, name.trim());
+  });
+
+  const choose = (next: 'email' | 'sms' | 'signup') => {
     setWay(next);
     setErrorMsg(null);
   };
@@ -103,6 +114,7 @@ export const LoginScreen: React.FC = () => {
         </View>
 
         <View style={styles.card}>
+          {way === 'signup' ? <Text style={styles.title} accessibilityRole="header">Créer un compte</Text> : (
           <View style={styles.tabs} accessibilityRole="tablist">
             {([['email', 'Email'], ['sms', 'Code par SMS']] as const).map(([id, label]) => (
               <Pressable key={id} onPress={() => choose(id)} accessibilityRole="tab" accessibilityState={{ selected: way === id }} style={[styles.tab, way === id && styles.tabOn]}>
@@ -110,6 +122,7 @@ export const LoginScreen: React.FC = () => {
               </Pressable>
             ))}
           </View>
+          )}
 
           {errorMsg && (
             <View style={styles.errorBox} accessibilityRole="alert">
@@ -117,11 +130,20 @@ export const LoginScreen: React.FC = () => {
             </View>
           )}
 
-          {way === 'email' ? (
+          {way === 'signup' ? (
+            <View style={styles.formFields}>
+              <TextField label="Nom et prénom" required autoComplete="name" maxLength={100} value={name} onChangeText={setName} />
+              <TextField label="Email" required autoCapitalize="none" keyboardType="email-address" autoComplete="email" value={email} onChangeText={setEmail} />
+              <TextField label="Mot de passe" required secureTextEntry revealable autoCapitalize="none" autoComplete="new-password" maxLength={72} hint={`Au moins ${PASSWORD_MIN} caractères.`} value={password} onChangeText={setPassword} />
+              <Button label="Créer mon compte" loading={loading} disabled={!name.trim() || !email.trim() || !password} onPress={() => void signUp()} style={styles.action} />
+              <Button label="J’ai déjà un compte" variant="quiet" disabled={loading} onPress={() => choose('email')} />
+            </View>
+          ) : way === 'email' ? (
             <View style={styles.formFields}>
               <TextField label="Email" required autoCapitalize="none" keyboardType="email-address" autoComplete="email" value={email} onChangeText={setEmail} />
               <TextField label="Mot de passe" required secureTextEntry revealable value={password} onChangeText={setPassword} />
               <Button label="Se connecter" loading={loading} disabled={!email.trim() || !password} onPress={() => void run(() => open('/auth/login', { email: email.trim().toLowerCase(), password }))} style={styles.action} />
+              <Button label="Créer un compte" variant="quiet" disabled={loading} onPress={() => choose('signup')} />
             </View>
           ) : !sentTo ? (
             <View style={styles.formFields}>
@@ -158,6 +180,7 @@ const styles = StyleSheet.create({
   tabOn: { backgroundColor: theme.card },
   tabText: { color: theme.muted, fontWeight: '600' },
   tabTextOn: { color: theme.ink },
+  title: { color: theme.ink, fontSize: 20, fontWeight: '700', marginBottom: 18 },
   muted: { color: theme.muted, lineHeight: 20 },
   card: {
     marginHorizontal: 16,
